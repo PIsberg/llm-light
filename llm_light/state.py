@@ -136,6 +136,9 @@ skeleton_parts = None
 # That skeleton: the same keys and "at", when a turn or a warm last used its cache entry.
 # None before the first turn and where there is nothing to compare.
 frozen_skeleton = None
+# The text of the user messages an API-key turn is sending, while its tool loop runs, so a
+# tool can point at what they already hold (tools._in_prompt, #366). "" otherwise.
+turn_prompt = ""
 
 # Diagnostics for the most recent query, surfaced by the /why command so the
 # RAG black box (model/effort routing + which chunks were retrieved at what

@@ -21,7 +21,7 @@ from llm_light.ui import (
 import llm_light.state as state
 from llm_light import mcp_servers, providers, proxy
 from llm_light.providers import base
-from llm_light.providers.base import NotLoggedIn, Provider, transcript
+from llm_light.providers.base import NotLoggedIn, Provider, _text_of, transcript
 from llm_light.providers.runner import kill_process_tree as _kill_process_tree
 from llm_light.providers.runner import new_session as _new_session
 from llm_light.retry import retry_with_backoff
@@ -939,12 +939,17 @@ def _api_tool_loop(create_kwargs):
     texts = []
     with ResponseView("Thinking") as view:  # one view, so rounds read as one reply
         state.turn_view = view  # a question mid-turn pauses it (ui.ask_mid_turn)
+        # What the tools need not repeat (#366). Each message ends in a line break, and
+        # the line breaks are as read_file gives them.
+        state.turn_prompt = "".join("\n" + "\n".join(_text_of(m.get("content")).splitlines()) + "\n"
+                                    for m in messages if m.get("role") == "user")
         try:
             # The caller reads it: a reply cut off at max_tokens may end inside
             # an edit block (#271).
             state.last_stop_reason = _run_tool_rounds(kwargs, messages, usage, texts, view)
         finally:
             state.turn_view = None
+            state.turn_prompt = ""
     return "\n\n".join(texts), usage, True
 
 
