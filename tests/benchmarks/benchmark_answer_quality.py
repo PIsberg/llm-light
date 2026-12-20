@@ -220,7 +220,8 @@ class Retriever:
     def context(self, question, arm) -> tuple:
         i = self.index[question]
         (Ef, Qf), (Ed, Qd) = self.fast, self.dense
-        fused = retrieval.hybrid_scores(Ef @ Qf[i], Ed @ Qd[i])
+        fused = retrieval.hybrid_scores(Ef @ Qf[i], Ed @ Qd[i],
+                                        sendable=retrieval._sendable_chunks(self.ids, question))
         if fused is None:
             return "", []
         fused = retrieval._exclude_test_chunks(fused, self.ids, question)

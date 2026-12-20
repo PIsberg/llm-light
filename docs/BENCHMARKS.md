@@ -352,6 +352,7 @@ that answers the question reach the context the model is given?
 python tests/benchmarks/benchmark_models.py          # all configurations
 python tests/benchmarks/benchmark_models.py --sweep  # also sweep the gap and floors
 python tests/benchmarks/benchmark_models.py --budgets  # recall and tokens sent per effort budget
+python tests/benchmarks/benchmark_models.py --budget-sweep  # ... each effort at nine budgets (#345)
 python tests/benchmarks/benchmark_models.py --worktree   # working-tree boost, right file or unrelated file modified
 python tests/benchmarks/benchmark_models.py --sweep --fixture tests/fixtures/repo_questions_heldout.json  # held-out check
 python tests/benchmarks/benchmark_router.py            # effort and model per question
@@ -421,6 +422,44 @@ held-out set 1.0 sends a median of 2 files instead of 4 with the same 11 of 14,
 but it loses a tuning paraphrase (11 to 10 of 12), so the gap stays at 1.5.
 The per-model scores come from a scratch script over the benchmark's cached
 vectors, not from a flag of the benchmark.
+
+### Floors on the chunks that can be sent, and the max budget (2026-12-20, #315, #345)
+
+The floors were checked against every chunk, test files included, though a test
+file's chunk is dropped right after unless the question mentions tests. "hi" and
+"hello there" cleared the floor only on test chunks, and got unrelated code. With
+the floors checked against the chunks that can be sent, off-topic and on-topic
+scores separate further, and the mpnet floor can rise to 0.23. Commit e3f6e41
+(182 files, 4,169 chunks), static + all-mpnet-base-v2, medium budget:
+
+| Floors (static / mpnet), checked on | Tuning: right file | Tuning: off-topic got nothing | Held-out: right file | Held-out: off-topic got nothing | Off-topic tokens, mean (tuning / held-out) |
+|---|---|---|---|---|---|
+| 0.22 / 0.21, every chunk (before) | 31 of 37 | 3 of 6 | 12 of 14 | 10 of 12 | 309 / 90 |
+| 0.22 / 0.23, every chunk | 31 | 4 | 12 | 10 | 173 / 90 |
+| 0.22 / 0.21, sendable chunks | 31 | 5 | 12 | 10 | 136 / 90 |
+| **0.22 / 0.23, sendable chunks (now)** | 31 | 6 | 12 | 11 | 0 / 55 |
+
+The result is the same at any mpnet floor from 0.23 to 0.25. "thanks, that's all
+for now" still gets context (mpnet 0.275). In the app, "hi" never reaches
+retrieval (`_META_SIGNALS`). While the dense vectors are still being computed, the
+static model alone checks every chunk as before: limited, it lost 2 of the 37
+tuning answers.
+
+`--budgets` now passes each effort's detail count to selection and counts the
+context as that effort renders it (#329 changed both). `--budget-sweep`, right file
+sent and mean tokens per on-topic question, with the new floors:
+
+| Budget | Tuning, low | Tuning, medium | Tuning, high and max | Held-out, low | Held-out, medium | Held-out, high and max |
+|---|---|---|---|---|---|---|
+| 1,500 | 29, 96 | 29, 598 | 29, 997 | 11, 94 | 11, 547 | 11, 844 |
+| 3,000 | 31, 124 | 31, 638 | 31, 1,132 | 12, 138 | 12, 610 | 12, 972 |
+| 4,500 | 33, 124 | 33, 646 | 33, 1,140 | 13, 138 | 13, 621 | 13, 984 |
+| 6,000 | 33, 124 | 33, 646 | 33, 1,140 | 13, 138 | 13, 621 | 13, 984 |
+| 9,000 | 33, 124 | 33, 646 | 33, 1,140 | 13, 138 | 13, 621 | 13, 1,282 |
+
+Max goes from 9,000 to 6,000: the same files, 298 tokens less per held-out
+question. No other budget can fall without losing answers. Neither set has a
+question that routes to max, and recall is of files, not of answer quality.
 
 ### Budget by rendered tokens (2026-11-21, #288)
 

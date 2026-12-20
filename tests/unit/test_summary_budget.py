@@ -62,7 +62,7 @@ def test_low_effort_names_every_file_that_fits_as_a_summary(store):
     assert all(f"pkg/mod_{i}.py" in ctx for i in range(6))
 
 
-@pytest.mark.parametrize("effort,budget", [("low", 1_500), ("medium", 3_000), ("high", 6_000), ("max", 9_000)])
+@pytest.mark.parametrize("effort,budget", [("low", 1_500), ("medium", 3_000), ("high", 6_000), ("max", 6_000)])
 def test_the_rendered_context_stays_within_the_budget(store, effort, budget):
     ctx, _ = cl.retrieve("q", token_budget=budget, effort=effort)
     assert retrieval._estimate_tokens(ctx) <= budget

@@ -177,6 +177,15 @@ class TestMeasuredRetrievalDefaults(unittest.TestCase):
         self.assertEqual(out.stdout.strip(), "1.0", out.stderr)
 
 
+class TestRetrievalBudgets(unittest.TestCase):
+
+    def test_max_effort_retrieves_no_more_than_high(self):
+        # 9,000 sent 298 more tokens per held-out on-topic question than 6,000 and found no
+        # further answer file (benchmark_models.py --budget-sweep, #345).
+        from llm_light import config
+        self.assertEqual(config._RETRIEVAL_BUDGET["max"], config._RETRIEVAL_BUDGET["high"])
+
+
 class TestRouteOnceDefault(unittest.TestCase):
     """The first question's model is kept by default; LLM_LIGHT_ROUTE_ONCE=0
     restores per-turn model routing."""

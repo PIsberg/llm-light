@@ -39,7 +39,7 @@ TARGET_RETRIEVED_TOKENS = 6_000   # denominator in retrieve() k formula
 LLMLINGUA_RATE = 0.5
 
 # Per-effort retrieval token budgets -- matches _RETRIEVAL_BUDGET (line 99)
-RETRIEVAL_BUDGET = {"low": 1_500, "medium": 3_000, "high": 6_000, "max": 9_000}
+RETRIEVAL_BUDGET = {"low": 1_500, "medium": 3_000, "high": 6_000, "max": 6_000}
 
 # Approximations for query text and expected answer length
 QUERY_TOKENS = 20

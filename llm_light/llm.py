@@ -922,7 +922,7 @@ def _is_followup_clarification(query: str) -> bool:
 
     Returns True only when there's prior conversation history AND the query
     is a short clarification ("why?", "explain that", "more"). Skipping
-    retrieval on these saves the full retrieval token budget (1.5K-9K) per
+    retrieval on these saves the full retrieval token budget (1.5K-6K) per
     turn — they would have pulled chunks based on noise anyway, since
     pronouns don't embed meaningfully.
     """

@@ -169,7 +169,7 @@ def _zscore(scores):
     return (scores - scores.mean()) / sd if sd > 0 else np.zeros_like(scores)
 
 
-def hybrid_scores(fast_scores, dense_scores=None, fast_min=None, dense_min=None):
+def hybrid_scores(fast_scores, dense_scores=None, fast_min=None, dense_min=None, sendable=None):
     """Fused per-chunk scores for the hybrid index, or None when no chunk
     relates to the query.
 
@@ -178,13 +178,20 @@ def hybrid_scores(fast_scores, dense_scores=None, fast_min=None, dense_min=None)
     query counts as unrelated when neither model's best chunk clears its
     floor in HYBRID_MIN_SCORE. Without dense scores (the dense pass is still
     running) the static model's z-scores are used alone.
+
+    `sendable` (_sendable_chunks) limits the floor check to the chunks that may be sent:
+    a test file's chunk, dropped right after, let "hello there" through to unrelated code
+    (#315). The static model alone checks every chunk: limited, it lost 2 of 37 on-topic
+    questions.
     """
     from llm_light.config import HYBRID_FAST_WEIGHT
     fast_min = HYBRID_MIN_SCORE[FAST_EMBED_MODEL] if fast_min is None else fast_min
-    related = fast_scores.max() >= fast_min
-    if dense_scores is not None:
+    if dense_scores is None:
+        related = fast_scores.max() >= fast_min
+    else:
         dense_min = HYBRID_MIN_SCORE.get(state.EMBED_MODEL, MIN_SCORE) if dense_min is None else dense_min
-        related = related or dense_scores.max() >= dense_min
+        checked = slice(None) if sendable is None else sendable
+        related = fast_scores[checked].max() >= fast_min or dense_scores[checked].max() >= dense_min
     if not related:
         return None
     fused = _zscore(fast_scores)
@@ -206,6 +213,16 @@ def _is_test_chunk(chunk_id: str) -> bool:
     """True when any directory on the chunk's file path is a test directory."""
     dirs = _chunk_id_to_file(chunk_id).replace("\\", "/").split("/")[:-1]
     return any(d in _TEST_DIRS for d in dirs)
+
+
+def _sendable_chunks(ids, query):
+    """A mask of the chunks `query` may be sent, or None when that is all of them: the
+    question mentions tests, or the project holds nothing else."""
+    import numpy as np
+    if _TEST_QUESTION.search(query):
+        return None
+    mask = np.array([not _is_test_chunk(cid) for cid in ids], dtype=bool)
+    return mask if mask.any() else None
 
 
 def _exclude_test_chunks(fused, ids, query):
@@ -536,7 +553,7 @@ def _retrieve_hybrid(query, budget, k, effort, exclude_files=None):
     state.last_retrieval_mode = (f"hybrid: static + {state.EMBED_MODEL}" if dense_scores is not None
                                  else "static model only (dense vectors not ready)")
 
-    fused = hybrid_scores(fast_scores, dense_scores)
+    fused = hybrid_scores(fast_scores, dense_scores, sendable=_sendable_chunks(ids, query))
     if fused is None:
         return "", []
     fused = _boost_modified_chunks(_exclude_test_chunks(fused, ids, query), ids)

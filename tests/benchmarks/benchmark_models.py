@@ -194,7 +194,9 @@ def main():
             if model:
                 E, Q = dense[model]
                 s_dense = E @ Q[i]
-            fused = retrieval.hybrid_scores(s_fast, s_dense, fast_min=fast_min,
+            sendable = (retrieval._sendable_chunks(ids, questions[i]["question"])
+                        if TEST_POLICY["policy"] == "exclude" else None)
+            fused = retrieval.hybrid_scores(s_fast, s_dense, fast_min=fast_min, sendable=sendable,
                                             dense_min=dense_min if dense_min is not None
                                             else config.HYBRID_MIN_SCORE.get(model, config.MIN_SCORE))
             if fused is not None:
