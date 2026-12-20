@@ -74,7 +74,14 @@ def _restore_synced_bindings():
              for module, names in llm_light._SYNC_TARGETS for name in names]
     saved += [(llm_light, name, getattr(llm_light, name))
               for name in {n for _, names in llm_light._SYNC_TARGETS for n in names}]
+    # The other direction: a wrapped call ends in _refresh_exports(), which copies what
+    # the modules hold onto the package, a test's stub included. The stub of
+    # indexer._remove_file_from_index stayed there and failed a later file's test.
+    functions = {name: value for name, value in vars(llm_light).items() if callable(value)}
     yield
+    for name, value in functions.items():
+        if vars(llm_light).get(name) is not value:
+            vars(llm_light)[name] = value   # not setattr, which writes to the modules too
     for module, name, value in saved:
         if value is not missing:
             setattr(module, name, value)
