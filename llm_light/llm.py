@@ -595,7 +595,11 @@ def _apply_effort(create_kwargs: dict, effort: str) -> None:
         ]
 
 
-def _build_system_blocks(skeleton):
+def _build_system_blocks(skeleton, ttl="1h"):
+    # ttl=None is the API's default 5 minutes, for a run of one turn (#367): its tool
+    # rounds and retries follow within seconds, so it would pay 2x input for an hour
+    # it does not use, against 1.25x. A second -p run within 5 minutes still reads it.
+    #
     # Skeleton uses the 1-hour extended TTL: it changes only when source files
     # or .md docs are edited (rare within a session), so the 5-minute default
     # forces unnecessary cache writes on idle conversations. The 1h variant
@@ -608,7 +612,7 @@ def _build_system_blocks(skeleton):
     blocks = [
         {"type": "text", "text": system},
         {"type": "text", "text": skeleton,
-         "cache_control": {"type": "ephemeral", "ttl": "1h"}},
+         "cache_control": {"type": "ephemeral", **({"ttl": ttl} if ttl else {})}},
     ]
     return blocks
 
@@ -1239,7 +1243,7 @@ def _one_shot_turn(prompt, auto_apply, use_index, context="", images=()):
     create_kwargs = dict(
         model=routed_model,
         max_tokens=max_tok,
-        system=_build_system_blocks(skeleton),
+        system=_build_system_blocks(skeleton, ttl=None),
         messages=[{"role": "user", "content": [{"type": "text", "text": question}, *image_blocks]
                    if image_blocks else question}],
         extra_headers=_EXTENDED_CACHE_HEADERS,

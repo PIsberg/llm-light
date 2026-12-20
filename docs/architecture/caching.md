@@ -47,7 +47,7 @@ In a git work tree only the `.md` files `git ls-files` lists go in (`skeleton._t
 
 ### Pricing (USD per 1M tokens)
 
-Every call is priced at the model that ran it (`MODEL_PRICES` in `config.py`, list prices checked 2026-10-24). The skeleton block uses the 1-hour cache TTL, so its writes cost the 1 h rate; in OAuth mode the cost the Claude CLI reports for the turn is used as is.
+Every call is priced at the model that ran it (`MODEL_PRICES` in `config.py`, list prices checked 2026-10-24). The skeleton block uses the 1-hour cache TTL in a session, so its writes cost the 1 h rate. A `-p` or one-shot run uses the 5-minute TTL instead (`_build_system_blocks(skeleton, ttl=None)`, #367): it is one turn, so its tool rounds and retries follow within seconds, and a cold run writes the skeleton at 1.25x input instead of 2x. The exception is a script that asks again every 5 to 60 minutes, which now writes the entry each time instead of reading it. `-c -p` continues a conversation and keeps the hour. In OAuth mode the cost the Claude CLI reports for the turn is used as is.
 
 | Model | Input | Cache write (5 m) | Cache write (1 h) | Cache read | Output |
 |-------|-------|-------------------|-------------------|------------|--------|
