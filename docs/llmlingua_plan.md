@@ -23,7 +23,7 @@ compression on top of prompt caching.
 LLMLingua is useful **exactly where caching is not**: the retrieved-context
 block changes on every query (different top-K chunks → different cache key),
 so it almost never hits the cache across queries. That block is sized
-1 500–9 000 tokens per query (`_RETRIEVAL_BUDGET` in `config.py`). LLMLingua-2
+1 500–6 000 tokens per query (`_RETRIEVAL_BUDGET` in `config.py`). LLMLingua-2
 is reported to achieve 2×–5× compression at minor quality cost on QA/code
 tasks, so this block is the highest-leverage target.
 

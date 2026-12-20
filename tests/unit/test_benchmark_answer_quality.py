@@ -257,8 +257,42 @@ def test_the_all_docs_skeleton_keeps_excerpts_and_leaves_the_shipped_one_alone(b
         skeleton_mod._invalidate_path_cache()
 
 
-def test_the_doc_fixture_points_at_files_that_exist(bench):
-    questions = json.loads(bench.DOC_FIXTURE.read_text(encoding="utf-8"))["questions"]
+def test_docs_ranked_gives_one_arm_the_closest_docs_and_the_other_all(bench, tmp_path, monkeypatch):
+    from llm_light import config, skeleton as skeleton_mod, state
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(state, "provider", None)
+    monkeypatch.setattr(bench, "RANKED_DOCS", 1)
+    skeleton_mod._invalidate_path_cache()
+    for name in ("release", "router"):
+        (tmp_path / f"{name}.md").write_text(f"# H\nabout the {name}: {name}-body", encoding="utf-8")
+    pair = bench.pairs("docs-ranked", [{"question": "Who signs a release?", "file": "release.md",
+                                        "kind": "doc"}],
+                       lambda q: (config.MODEL_HAIKU, "low", 2_048))[0]
+    assert not pair["x"]["tools"] and not pair["y"]["tools"]
+    calls = {}
+
+    def fake_answer(skeleton, ctx, question, model, effort, tools=False, all_cli_tools=False):
+        calls["y" if skeleton == "FULL" else "x"] = (skeleton, ctx)
+        return {"text": "", "output_tokens": 0}
+
+    retriever = type("R", (), {"context": lambda self, q, arm: ("CTX", [])})()
+    try:
+        with patch.object(bench, "answer", side_effect=fake_answer), \
+             patch.object(bench, "judge", return_value=("tie", [])), \
+             patch.object(bench, "reference_for", return_value="REF"):
+            bench.run_pair(pair, "TRIMMED", retriever, "judge-model", all_docs_skeleton="FULL")
+    finally:
+        skeleton_mod._invalidate_path_cache()
+    assert calls["y"] == ("FULL", "CTX")
+    skeleton_sent, ctx = calls["x"]
+    assert "-body" not in skeleton_sent
+    assert "release-body" in ctx and "router-body" not in ctx and ctx.startswith("CTX")
+    assert config.DOC_EXCERPTS == 0   # put back
+
+
+@pytest.mark.parametrize("fixture", ["DOC_FIXTURE", "DOC_HELDOUT_FIXTURE"])
+def test_the_doc_fixture_points_at_files_that_exist(bench, fixture):
+    questions = json.loads(getattr(bench, fixture).read_text(encoding="utf-8"))["questions"]
     assert len(questions) >= 10
     for q in questions:
         assert q["kind"] == "doc"

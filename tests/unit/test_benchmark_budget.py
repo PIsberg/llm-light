@@ -71,3 +71,17 @@ def test_evaluate_scales_chunk_count_with_budget(bench, store, effort):
     bench.evaluate("t", list(store), ["a.py", "b.py"], questions, select, budget=budget)
 
     assert seen == [max(2, round(13 * budget / config.TARGET_RETRIEVED_TOKENS))]
+
+
+def test_evaluate_counts_what_the_effort_renders(bench, store):
+    # Selection charges a pick shown as a summary line that line (#329), so tokens counted
+    # with every pick in full said nothing about the budget that chose them (#345).
+    questions = [{"kind": "identifier", "file": "a.py", "question": "q1"}]
+    picked = [("a.py::one", 0.9), ("b.py::two", 0.8)]
+
+    r = bench.evaluate("t", list(store), ["a.py", "b.py"], questions, lambda i, k: picked, effort="medium")
+
+    rendered = retrieval._estimate_tokens(retrieval._render_retrieved_context(picked, "medium"))
+    in_full = retrieval._estimate_tokens(retrieval._dedup_retrieved_context(picked))
+    assert r["tokens_sent"] == [rendered]
+    assert rendered < in_full

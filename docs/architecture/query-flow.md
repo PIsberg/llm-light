@@ -19,7 +19,7 @@ This sequence diagram illustrates the complete flow from user query to response,
 ### Background Processes
 
 - **Heartbeat Daemon** - Wakes every 30 seconds and warms the cache once `CACHE_TTL_SECS` (55 minutes) have passed since the last turn or warm, so one cache read per idle hour keeps the 1-hour skeleton entry alive. It stops after `MAX_IDLE_WARMS` (20) warms with no turn, at the `/budget` cap, and once the entry has expired (`CACHE_LIFETIME_SECS`, the machine slept), when a warm would be a full 1-hour write (#319)
-- **File Watcher** - Re-indexes changed files automatically and rebuilds the skeleton when a file is added, deleted or renamed or a `.md` file changes. It sends no cache warm: the next turn writes the new skeleton's entry
+- **File Watcher** - Re-indexes changed files automatically and rebuilds the skeleton when a file is added, deleted or renamed or a `.md` file changes. It sends no cache warm, and a conversation in progress keeps the skeleton it started with and names the change in its next question (`llm.plan_skeleton`, see [caching.md](caching.md#when-the-project-changes-during-a-conversation))
 
 ### Interactive Commands
 
