@@ -1157,8 +1157,9 @@ class ClaudeProvider(Provider):
         if AUTH_MODE == "OAUTH":
             return
         from llm_light import tools as _tools
+        from llm_light.llm import plan_skeleton, touch_skeleton
+        skeleton, _ = plan_skeleton()   # the entry the conversation's turns read (#364)
         with state.lock:
-            skeleton = state.skeleton_context
             # The cache is per model, so warm the one the next turn reads: the
             # --model or /model pin, else the session model ROUTE_ONCE set on
             # the first turn (or --continue restored).
@@ -1183,6 +1184,7 @@ class ClaudeProvider(Provider):
                 output_config={"effort": BASE_EFFORT},
                 extra_headers=_EXTENDED_CACHE_HEADERS,
             )
+            touch_skeleton()
             cost = calculate_cost(response.usage, model)
             _accumulate_usage(response.usage, model)
             with state.lock:

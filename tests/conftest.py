@@ -83,6 +83,19 @@ def _restore_synced_bindings():
 
 
 @pytest.fixture(autouse=True)
+def _restore_skeleton():
+    """The skeleton, and the one a conversation keeps sending (#364), are session state."""
+    import llm_light.state as state
+    names = ("skeleton_context", "skeleton_parts", "_skeleton_tree", "_skeleton_paths")
+    saved = {name: getattr(state, name) for name in names}
+    state.frozen_skeleton = None
+    yield
+    state.frozen_skeleton = None
+    for name, value in saved.items():
+        setattr(state, name, value)
+
+
+@pytest.fixture(autouse=True)
 def _fresh_permissions_and_commands():
     """Permission mode, /model pin, /copy replies and pending !command output
     are session state: one test's must not leak into the next."""

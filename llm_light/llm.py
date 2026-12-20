@@ -24,8 +24,8 @@ from llm_light.ui import (
 import llm_light.state as state
 from llm_light import providers, permissions
 from llm_light import esc_key
-from llm_light.providers.base import NotLoggedIn, AGENT, EFFORT, SHELL, TOP_TIER, USD_BUDGET, USAGE
-from llm_light.skeleton import build_skeleton, _refresh_tree_only, _assemble_skeleton, _refresh_single_md
+from llm_light.providers.base import NotLoggedIn, AGENT, CACHING, EFFORT, SHELL, TOP_TIER, USD_BUDGET, USAGE
+from llm_light.skeleton import build_skeleton, _refresh_tree_only, _assemble_skeleton, _refresh_single_md, changes_since
 from llm_light.indexer import index_files
 from llm_light.retrieval import retrieve, record_retrieval
 from llm_light.editor import parse_edit_blocks, apply_edits
@@ -759,9 +759,62 @@ def _commit_agent_edits(new_files, explanation, auto_apply=False):
 
 
 def _apply_skeleton(new_skeleton):
+    # last_interaction stays: it paces the warm of the entry the conversation uses, which
+    # a change leaves in place (plan_skeleton).
     with state.lock:
         state.skeleton_context = new_skeleton
-        state.last_interaction = time.time()
+        state.skeleton_parts = {"text": new_skeleton, "paths": state._skeleton_paths,
+                                "docs": dict(state._skeleton_md_parts)}
+
+
+# A note may hold this share of the text a rewrite would write again. A rewrite writes the
+# skeleton at 2x input and the history at 1.25x, once; the note is new input on every later
+# turn, so at a quarter it would cost more within about five to eight turns.
+_NOTE_SHARE = 4
+
+
+def plan_skeleton() -> tuple:
+    """(skeleton, note): the skeleton the next turn sends, and what changed since it was
+    written, for the question.
+
+    The skeleton comes before the messages in the cached prefix, so sending a new one
+    rewrites its 1-hour entry and the whole history's (on a subscription, the resumed CLI
+    session's). A conversation therefore keeps the one it started with and names the
+    changes (#364). It takes the current one when there is nothing to protect: no history,
+    an entry past its hour, a provider without a prompt cache, or a note so long that the
+    rewrite costs less."""
+    with state.lock:
+        current, parts, frozen = state.skeleton_context, state.skeleton_parts, state.frozen_skeleton
+        history = list(state.conversation_history)
+    if (not frozen or not history or not parts or parts["text"] != current
+            or time.time() - frozen["at"] >= config.CACHE_LIFETIME_SECS
+            or not providers.active().has(CACHING)):
+        return current, ""
+    changes = changes_since(frozen, parts)
+    if not changes:
+        return frozen["text"], ""
+    note = ("[Project changes since the directory structure and the docs in the system prompt "
+            f"were written; these apply:\n{changes}]\n")
+    rewritten = len(current) + sum(len(str(m.get("content", ""))) for m in history)
+    if len(note) * _NOTE_SHARE > rewritten:
+        return current, ""
+    return frozen["text"], note
+
+
+def _keep_skeleton(skeleton: str) -> None:
+    """The turn about to run sends `skeleton`: later turns of the conversation keep it."""
+    with state.lock:
+        frozen, parts = state.frozen_skeleton, state.skeleton_parts
+        if not frozen or frozen["text"] != skeleton:
+            frozen = parts if parts and parts["text"] == skeleton else None
+        state.frozen_skeleton = {**frozen, "at": time.time()} if frozen else None
+
+
+def touch_skeleton() -> None:
+    """A request just read or wrote the kept skeleton's cache entry: its hour starts again."""
+    with state.lock:
+        if state.frozen_skeleton:
+            state.frozen_skeleton["at"] = time.time()
 
 def _update_skeleton():
     _apply_skeleton(build_skeleton())
@@ -800,7 +853,7 @@ def refresh_skeleton_only():
 def refresh_md_file(path_str: str):
     if _refresh_single_md(path_str):
         _apply_skeleton(_assemble_skeleton())
-        notify(f"{path_str} changed; system prompt rebuilt")
+        notify(f"{path_str} changed; your next question carries it")
 
 
 _CLARIFY_PHRASES = frozenset({
@@ -1010,10 +1063,9 @@ def chat(query, auto_apply=False, use_index=True, context="", images=()):
                      routing=_last_route_info.copy() if _last_route_info else None,
                      retrieved_tokens=len(retrieved_ctx) // 4)
 
-    with state.lock:
-        skeleton = state.skeleton_context
-
     _maybe_compress_history()
+    skeleton, skeleton_note = plan_skeleton()
+    _keep_skeleton(skeleton)
     # After compressing: it shortens the history and clears the checkpoints,
     # and /rewind cuts the history at this length (#274).
     from llm_light.commands import checkpoint
@@ -1037,7 +1089,8 @@ def chat(query, auto_apply=False, use_index=True, context="", images=()):
         })
     import re
     from llm_light.editor import _ANY_BLOCK
-    current_blocks.append({"type": "text", "text": _question_text(query, _with_images(context, images))})
+    current_blocks.append({"type": "text",
+                           "text": skeleton_note + _question_text(query, _with_images(context, images))})
     current_blocks.extend(_image_blocks(images))
     messages = trimmed + [{"role": "user", "content": current_blocks}]
 
@@ -1103,6 +1156,7 @@ def chat(query, auto_apply=False, use_index=True, context="", images=()):
             has_usage = _record_usage(usage, routed_model)
             with state.lock:
                 state.last_interaction = time.time()
+            touch_skeleton()
 
             state.turn_count += 1
             turns = state.turn_count

@@ -365,8 +365,8 @@ def heartbeat():
     stops spending, and it never warms an entry that has already expired (the
     machine slept past its hour): that warm is a 1-hour write, which the next
     turn pays anyway if there is one (#319). warm_cache() also sends nothing at
-    the /budget cap. Counted per turn (state.turn_count), not per
-    last_interaction, which a skeleton change from the watcher also moves.
+    the /budget cap. A file added meanwhile does not change the entry it reads
+    (llm.plan_skeleton).
     """
     if AUTH_MODE == "OAUTH" or not providers.active().has(CACHING):
         return
@@ -802,6 +802,7 @@ def start_chat(auto_apply=False, resume=False, pick=False, load_compressor=None)
                 _session_hook("SessionEnd", "clear")
                 state.conversation_history.clear()
                 state.cli_session = None
+                state.frozen_skeleton = None  # the next question sends the current one
                 state.session_model = None
                 state.pending_context.clear()
                 state.replies.clear()

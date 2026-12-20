@@ -40,6 +40,14 @@ Which docs depends on the provider. One whose agent can open files (Claude, the 
 
 In a git work tree only the `.md` files `git ls-files` lists go in (`skeleton._tracked_md()`, the index included, so a staged file counts); outside one, all of them. An untracked draft is left out because every turn reads the skeleton and every 1-hour cache write pays twice for it: on this repo two local drafts were 699 of 16,448 skeleton tokens. The tree still names the file, so the model can ask to read it. The file watcher applies the same rule (`_refresh_single_md`), and a file staged later comes in at the next full rebuild.
 
+### When the project changes during a conversation
+
+The skeleton comes before the messages in the prefix, so sending a new one writes its 1-hour entry again (2x input) and the whole history's (1.25x); on a subscription it is the resumed CLI session that is written again. So `chat()` keeps sending the skeleton the conversation started with (`state.frozen_skeleton`), and `llm.plan_skeleton()` puts what changed since in front of the question: files added and removed, and the changed lines of a doc the skeleton quotes (`skeleton.changes_since`). The history does not keep the note, so each turn carries all changes since that skeleton was written (#364).
+
+A turn takes the current skeleton instead when nothing is lost by it: the first turn, after `/clear`, an entry past its hour (`CACHE_LIFETIME_SECS` since the last turn or warm), a provider without the `CACHING` capability, or a note longer than a quarter of what the rewrite would write. `warm_cache()` warms the kept one, and `/context` shows both.
+
+The file watcher's rebuild goes into `state.skeleton_context`, `state.skeleton_parts` and `state._skeleton_tree`. None of them may be in `llm_light._SYNC_TARGETS`: the package's copy is older than the watcher's, and until #364 it was copied back before every turn, so a file added during a session never reached the model.
+
 ### Effort and model changes
 
 - **Effort.** A top-level `output_config.effort` change invalidates the history cache, and on some models the skeleton cache too. Requests therefore always send `BASE_EFFORT` at the top level, and the routed effort goes in an effort-only system message after the history breakpoint (`_apply_effort()`, see [routing.md](routing.md)). `warm_cache()` (it calls `ClaudeProvider.warm()` in `providers/claude.py`) sends the same top-level effort, or it would warm an entry no turn reads.

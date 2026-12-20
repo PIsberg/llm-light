@@ -726,6 +726,8 @@ Skeleton changes between the two questions, no idle time, before and after the w
 | routed, opens on Sonnet | 1 | $0.1364 | $0.1347 | -1% |
 | routed, opens on Opus | 1 | $0.2728 | $0.2695 | -1% |
 | routed, opens on Sonnet | 3 | $0.2711 | $0.1347 | -50% |
+| routed, opens on Opus | 3 | $0.5423 | $0.2695 | -50% |
+| pinned Opus | 3 | $0.5456 | $0.2728 | -50% |
 
 ### Results (2026-11-22): the idle cap (#319)
 
@@ -741,10 +743,24 @@ The heartbeat warmed every 55 minutes for as long as the session stayed open. It
 | pinned Opus (`--model opus`) | 60 h | no | 65 | 21 | $0.1312 | $0.0766 | -42% |
 
 Before the change the no-return cost grew by one read every 55 minutes without end; after it stops at 20 warms whatever the idle time. The 20-hour row is the price: a question shortly after the cap writes the entry again. The expiry rule (no warm after the machine slept past the hour) is not in this model, whose clock never jumps; `tests/unit/test_cache_warming.py` covers it. A cost model, not a live run.
-| routed, opens on Opus | 3 | $0.5423 | $0.2695 | -50% |
-| pinned Opus | 3 | $0.5456 | $0.2728 | -50% |
 
 A warm on a skeleton change is never cheaper than leaving the write to the next turn: warm then turn is one 1-hour write and a read, the turn alone is the write. Each further change before the turn was another full write, and a change that leaves the skeleton text as it was (an editor saving through a rename) was a read. The trade is the same as for the startup warm: the turn after a change waits for the prefill.
+
+### Results (2026-12-20): the conversation keeps its skeleton (#364)
+
+Since #364 a turn after a file change sends the skeleton the conversation started with and a note naming the change. The same script on the commit before (prefix 6,355 tokens) and after (6,396), session opening on Sonnet. `--history` adds a cached conversation behind the prefix, and `--turns` asks more questions; the note is priced as new input on every turn after the change:
+
+| Options | Before | After | Change |
+|---|---|---|---|
+| `--idle 0 --changes 1` | $0.0508 | $0.0263 | -48% |
+| `--idle 0 --changes 3` | $0.0508 | $0.0263 | -48% |
+| `--idle 0 --changes 1 --history 5000` | $0.0633 | $0.0268 | -58% |
+| `--idle 0 --changes 1 --history 5000 --turns 6` | $0.0679 | $0.0316 | -53% |
+| `--idle 0 --changes 1 --history 5000 --turns 20` | $0.0838 | $0.0486 | -42% |
+| `--idle 1 --changes 1` | $0.0515 | $0.0269 | -48% |
+| `--idle 8 --changes 1` | $0.0559 | $0.0314 | -44% |
+
+Opus gives the same percentages. The idle rows gain because the heartbeat used to write the new skeleton and now reads the old one. The before column is the cost of sending each new skeleton, which the code meant to do; in a live session a bug overwrote the watcher's update before the turn, so it neither paid this nor told the model about the file. A cost model, not a live run.
 
 ---
 

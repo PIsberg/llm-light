@@ -165,10 +165,14 @@ _MODULE_ATTR_MAP = {
 # same name into. tests/conftest.py snapshots and restores the same table
 # around each test: a patch of a package global restores only the package
 # attribute, and the copy a wrapped call made would otherwise outlive it (#139).
+# The skeleton and its tree are not in it: the file watcher rebuilds them through
+# llm.py, so the copy here is the older one, and copying it back hid every file
+# added during a session from the model (#364). Assigning either on the package
+# still reaches state, through _MODULE_ATTR_MAP.
 _SYNC_TARGETS = (
     (state, ("chunk_store", "conversation_history", "session_tokens", "session_cost",
-             "last_interaction", "EMBED_MODEL", "TOP_K", "embedder", "_skeleton_tree",
-             "_skeleton_md_hashes", "_skeleton_md_parts", "_file_hashes", "skeleton_context",
+             "last_interaction", "EMBED_MODEL", "TOP_K", "embedder",
+             "_skeleton_md_hashes", "_skeleton_md_parts", "_file_hashes",
              "stop_event")),
     (indexer, ("_file_timers",)),
     (main, ("full_refresh", "chat", "one_shot", "warm_cache", "heartbeat",

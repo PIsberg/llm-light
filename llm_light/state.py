@@ -129,6 +129,13 @@ _skeleton_tree = ""
 _skeleton_md_hashes = {}
 _skeleton_md_stats = {}     # same fast-path cache for .md files
 _skeleton_md_parts = {}
+_skeleton_paths = frozenset()   # the paths _skeleton_tree was built from
+# What skeleton_context was built from, {"text", "paths", "docs"}, so a turn can say what
+# changed since the skeleton this conversation sends (llm.plan_skeleton, #364).
+skeleton_parts = None
+# That skeleton: the same keys and "at", when a turn or a warm last used its cache entry.
+# None before the first turn and where there is nothing to compare.
+frozen_skeleton = None
 
 # Diagnostics for the most recent query, surfaced by the /why command so the
 # RAG black box (model/effort routing + which chunks were retrieved at what

@@ -348,6 +348,41 @@ def _compact_md_text(text: str, limit: int = _COMPACT_MD_LIMIT) -> str:
         compact += "\n\n... [COMPACTED markdown excerpt]"
     return compact
 
+def _path_names(paths) -> frozenset:
+    """Paths as text with forward slashes. Not as_posix(): --test-mode's paths have none."""
+    return frozenset(str(p).replace(os.sep, "/") for p in paths)
+
+def changes_since(old: dict, new: dict) -> str:
+    """What differs between two state.skeleton_parts, for the question of a turn that
+    still sends the older one (#364): files added and removed, and the changed lines of
+    the docs the skeleton quotes. Empty when nothing it shows has changed."""
+    import difflib
+
+    def named(paths, beside):
+        kept = [p for p in sorted(paths)
+                if not (p.lower().endswith(_SIDECAR_SUFFIXES) and os.path.splitext(p)[0] in beside)]
+        # A new folder is named by the files in it.
+        return [p for p in kept if not any(q.startswith(p + "/") for q in kept)]
+
+    lines = []
+    for label, paths, beside in (("Added", new["paths"] - old["paths"], new["paths"]),
+                                 ("Removed", old["paths"] - new["paths"], old["paths"])):
+        names = named(paths, beside)
+        if names:
+            lines.append(f"{label}: {', '.join(names)}")
+    for path in sorted(old["docs"].keys() | new["docs"].keys()):
+        was, now = old["docs"].get(path, ""), new["docs"].get(path, "")
+        if was == now:
+            continue
+        if not now:
+            lines.append(f"{path}: no longer applies")
+        elif not was:
+            lines.append(f"{path}, new:\n{now}")
+        else:
+            diff = list(difflib.unified_diff(was.splitlines(), now.splitlines(), n=0, lineterm=""))
+            lines.append(f"{path}, changed lines:\n" + "\n".join(diff[2:]))  # without the --- and +++ names
+    return "\n".join(lines)
+
 def _assemble_skeleton() -> str:
     docs = "\n\n".join(v for v in state._skeleton_md_parts.values() if v)
     return state._skeleton_tree + ("\n\n" + docs if docs else "")
@@ -372,6 +407,7 @@ def _refresh_tree_only() -> str:
     _invalidate_path_cache()
     all_paths = _get_cached_paths()
     state._skeleton_tree = _build_compressed_tree(all_paths)
+    state._skeleton_paths = _path_names(all_paths)
     return _assemble_skeleton()
 
 def build_skeleton() -> str:
@@ -383,6 +419,7 @@ def build_skeleton() -> str:
     md_files = [p for p in all_paths if p.suffix == ".md" and p.is_file() and _in_prompt(p, tracked)]
 
     state._skeleton_tree = _build_compressed_tree(all_paths)
+    state._skeleton_paths = _path_names(all_paths)
 
     # Parallel hash computation for markdown files (skip re-read when stat matches)
     if md_files:
