@@ -471,7 +471,7 @@ def _resume_picker() -> None:
     print(f"  {_T_SYS}  {session.resume(entries[int(picked)]['path'])}")
 
 
-def _ask(query, auto_apply=False, mentions=True, attachment="") -> bool:
+def _ask(query, auto_apply=False, mentions=True, attachment="", no_retrieval="") -> bool:
     """Send one question as a turn, with `attachment` (a /review diff, /run output), queued
     !command output and any @file contents after it, and save the conversation. Returns
     whether the turn completed. Routing and retrieval see `query` only (#320).
@@ -506,6 +506,8 @@ def _ask(query, auto_apply=False, mentions=True, attachment="") -> bool:
     extra = {"context": context} if context else {}
     if images:
         extra["images"] = images
+    if no_retrieval:
+        extra["no_retrieval"] = no_retrieval
     started = time.monotonic()
     try:
         done = chat(query, auto_apply=auto_apply, use_index=use_index, **extra)
@@ -524,12 +526,15 @@ def _ask(query, auto_apply=False, mentions=True, attachment="") -> bool:
 def _review_turn(question: str, diff: str, auto_apply) -> bool:
     """A /review turn, read-only whatever the session's mode: the diff may be someone else's
     pull request, so being told not to edit is not enough. The mode comes back afterwards.
-    mentions=False: an "@" in a diff is not the user attaching a file."""
+    mentions=False: an "@" in a diff is not the user attaching a file. Nothing is retrieved:
+    the question is fixed and retrieval sees only that (#320), so every review got the same
+    chunks, /review's own code among them, whatever the diff changed (#340)."""
     mode = permissions.mode()
     with state.lock:
         state.permission_mode = permissions.PLAN
     try:
-        return _ask(question, auto_apply=auto_apply, mentions=False, attachment=diff)
+        return _ask(question, auto_apply=auto_apply, mentions=False, attachment=diff,
+                    no_retrieval="/review sends the diff")
     finally:
         with state.lock:
             state.permission_mode = mode

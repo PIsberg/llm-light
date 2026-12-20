@@ -132,6 +132,41 @@ def test_chat_without_attachments_excludes_nothing(turn):
     assert not turn.call_args.kwargs.get("exclude_files")
 
 
+@pytest.fixture
+def review(turn, monkeypatch):
+    """A /review turn through the functions the prompt calls; returns the request sent."""
+    from llm_light import main
+    from llm_light.providers import claude
+    sent = []
+    monkeypatch.setattr(claude, "_make_streaming_api_call",
+                        lambda **kw: sent.append(kw) or ("answer", _usage(), False))
+    monkeypatch.setattr(main, "chat", llm.chat)
+    monkeypatch.setattr(main, "_index_ready_for_query", lambda: True)
+    monkeypatch.setattr(main.session, "save", lambda: None)
+    main._review_turn("Review the changes against HEAD attached below.", "Diff against HEAD:\n+x = 1", False)
+    return sent[0]
+
+
+def test_a_review_retrieves_nothing(turn, review):
+    # Its question is fixed, so retrieval returned the same chunks whatever the diff (#340).
+    assert not turn.called
+    assert "+x = 1" in json.dumps(review["messages"][-1]["content"])
+
+
+def test_why_names_the_review(turn, review):
+    from llm_light.retrieval import explain_last_retrieval
+    assert "Retrieval skipped: /review sends the diff" in explain_last_retrieval()
+
+
+def test_a_typed_question_still_retrieves(turn, monkeypatch):
+    from llm_light import main
+    monkeypatch.setattr(main, "chat", llm.chat)
+    monkeypatch.setattr(main, "_index_ready_for_query", lambda: True)
+    monkeypatch.setattr(main.session, "save", lambda: None)
+    main._ask("review the retry loop in src/A.py")
+    assert turn.called
+
+
 @pytest.mark.parametrize("greeting", ["hi", "Hello!", "help", "compact", "who are you?"])
 def test_a_greeting_retrieves_nothing(turn, greeting):
     llm.chat(greeting)

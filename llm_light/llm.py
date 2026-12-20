@@ -1036,10 +1036,11 @@ def _report_plan(planned, file=None):
               "shift+tab or /permissions leaves plan mode.", file=file)
 
 
-def chat(query, auto_apply=False, use_index=True, context="", images=()):
+def chat(query, auto_apply=False, use_index=True, context="", images=(), no_retrieval=""):
     """One interactive turn. `context` (attached files, !command output) goes
     after the question; routing and retrieval see the typed question only, so
-    an attached file cannot push a short question to the top tier.
+    an attached file cannot push a short question to the top tier. `no_retrieval` says why
+    this question gets no retrieved code, for /why; empty, it is retrieved for as usual.
 
     Returns True when the turn completed, False when it was interrupted or failed.
     Both of those are reported here and swallowed, so a caller that goes on to
@@ -1060,7 +1061,10 @@ def chat(query, auto_apply=False, use_index=True, context="", images=()):
 
     from llm_light.indexer import _chunk_label
     skipped_reason = None
-    if not use_index:
+    if no_retrieval:
+        retrieved_ctx, hits = "", []
+        skipped_reason = no_retrieval
+    elif not use_index:
         retrieved_ctx, hits = "", []
         skipped_reason = "index still building"
         print(
