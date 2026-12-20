@@ -43,6 +43,7 @@ FIXTURE = ROOT / "tests" / "fixtures" / "repo_questions.json"
 FAST = config.FAST_EMBED_MODEL
 DENSE_MODELS = ["all-MiniLM-L6-v2", "all-mpnet-base-v2"]
 BUDGET = config._RETRIEVAL_BUDGET["medium"]
+BUDGET_SWEEP = (500, 750, 1_000, 1_500, 2_000, 3_000, 4_500, 6_000, 9_000)
 TEST_POLICY = {"policy": "exclude", "penalty": 0.0}
 _TEST_WORDS = re.compile(r"\btests?\b|\btesting\b|\bspec\b|\bpytest\b", re.IGNORECASE)
 
@@ -110,8 +111,10 @@ def embed(model_name, chunks, questions, cache_dir):
     return E, Q
 
 
-def evaluate(name, ids, files, questions, select, budget=BUDGET):
-    """select(i, k) -> list of (chunk_id, score) for question i, or [] for none."""
+def evaluate(name, ids, files, questions, select, budget=BUDGET, effort=None):
+    """select(i, k) -> list of (chunk_id, score) for question i, or [] for none. With an
+    `effort`, tokens are counted as retrieve() renders the picks at it; without, every pick
+    in full."""
     k = max(2, round(state.TOP_K * budget / config.TARGET_RETRIEVED_TOKENS))
     out = {"name": name, "identifier": [0, 0], "paraphrase": [0, 0], "unrelated": [0, 0],
            "files_sent": [], "tokens_sent": []}
@@ -125,9 +128,11 @@ def evaluate(name, ids, files, questions, select, budget=BUDGET):
         else:
             bucket[0] += q["file"] in sent
             out["files_sent"].append(len(sent))
-        # What the model is sent: each file's header once, comments stripped (#288).
-        out["tokens_sent"].append(retrieval._estimate_tokens(retrieval._dedup_retrieved_context(picked))
-                                  if picked else 0)
+        # What the model is sent: each file's header once, comments stripped (#288), and
+        # past the first picks a summary line for each (#345).
+        text = "" if not picked else (retrieval._render_retrieved_context(picked, effort) if effort
+                                      else retrieval._dedup_retrieved_context(picked))
+        out["tokens_sent"].append(retrieval._estimate_tokens(text) if text else 0)
     return out
 
 
@@ -145,6 +150,8 @@ def parse_args(argv=None):
                          "or gap chosen on the default set against questions it was not tuned on")
     ap.add_argument("--sweep", action="store_true", help="also sweep HYBRID_SCORE_GAP and the floors")
     ap.add_argument("--budgets", action="store_true", help="also report recall and tokens per effort budget")
+    ap.add_argument("--budget-sweep", action="store_true",
+                    help="--budgets, with each effort at every budget in BUDGET_SWEEP (#345)")
     ap.add_argument("--worktree", action="store_true",
                     help="also report the working-tree boost with the right file, or an unrelated "
                          "file, marked as modified")
@@ -178,7 +185,9 @@ def main():
         E, Q = dense[model]
         return lambda i, k: retrieval._adaptive_select_pairs(ids, E @ Q[i], BUDGET, k)
 
-    def hybrid(model, gap=None, fast_min=None, dense_min=None, budget=BUDGET, worktree=False):
+    def hybrid(model, gap=None, fast_min=None, dense_min=None, budget=BUDGET, worktree=False, effort=None):
+        detail = retrieval._detail_count(effort) if effort else None   # as _retrieve_hybrid charges
+
         def select(i, k):
             s_fast = Ef @ Qf[i]
             s_dense = None
@@ -192,7 +201,8 @@ def main():
                 fused = apply_test_policy(fused, is_test, questions[i]["question"])
                 if worktree:
                     fused = retrieval._boost_modified_chunks(fused, ids)
-            return [] if fused is None else retrieval._hybrid_select_pairs(ids, fused, budget, k, gap=gap)
+            return [] if fused is None else retrieval._hybrid_select_pairs(ids, fused, budget, k, gap=gap,
+                                                                                   detail=detail)
         return select
 
     print("Dense only (before #61: MIN_SCORE / RELATIVE_SCORE_FLOOR):")
@@ -203,15 +213,18 @@ def main():
     for m in DENSE_MODELS:
         report(evaluate(f"static + {m}", ids, files, questions, hybrid(m)))
 
-    if args.budgets:
+    if args.budgets or args.budget_sweep:
         m = config.DENSE_EMBED_MODEL
         print(f"\nPer-effort budget, static + {m} (tokens = rendered context, estimated):")
-        for effort, budget in config._RETRIEVAL_BUDGET.items():
-            r = evaluate(f"{effort} budget {budget}", ids, files, questions,
-                         hybrid(m, budget=budget), budget=budget)
-            report(r)
-            print(f"{'':34} tokens sent median {np.median(r['tokens_sent']):.0f}"
-                  f"  mean {np.mean(r['tokens_sent']):.0f}")
+        for effort, shipped in config._RETRIEVAL_BUDGET.items():
+            tried = BUDGET_SWEEP if args.budget_sweep else (shipped,)
+            for budget in sorted({shipped, *tried}):
+                r = evaluate(f"{effort} budget {budget}" + (" (shipped)" if args.budget_sweep and budget == shipped
+                                                            else ""), ids, files, questions,
+                             hybrid(m, budget=budget, effort=effort), budget=budget, effort=effort)
+                report(r)
+                print(f"{'':34} tokens sent median {np.median(r['tokens_sent']):.0f}"
+                      f"  mean {np.mean(r['tokens_sent']):.0f}")
 
     if args.worktree:
         m = config.DENSE_EMBED_MODEL
