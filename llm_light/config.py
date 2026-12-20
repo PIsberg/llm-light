@@ -157,6 +157,12 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+# How many doc excerpts a question brings, the closest ones, with a provider that cannot
+# open files (Gemini, Codex); the instruction files and the root README always go. 0 sends
+# every excerpt with every question. 8 halves the skeleton on this repository and keeps the
+# answering doc for 23 of 25 doc questions (benchmark_doc_excerpts.py), but answers were not
+# compared live yet, so it is off (#180). LLM_LIGHT_DOC_EXCERPTS.
+DOC_EXCERPTS            = _env_int("DOC_EXCERPTS", 0)
 # Warms the heartbeat sends after the last turn before it stops, so a
 # forgotten terminal stops spending (#319). A warm reads the prefix and the
 # turn it saves would write it for an hour: 20x a read on Haiku, 40x on Sonnet

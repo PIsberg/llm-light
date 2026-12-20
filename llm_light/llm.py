@@ -25,7 +25,7 @@ import llm_light.state as state
 from llm_light import providers, permissions
 from llm_light import esc_key
 from llm_light.providers.base import NotLoggedIn, AGENT, CACHING, EFFORT, SHELL, TOP_TIER, USD_BUDGET, USAGE
-from llm_light.skeleton import build_skeleton, _refresh_tree_only, _assemble_skeleton, _refresh_single_md, changes_since
+from llm_light.skeleton import build_skeleton, _refresh_tree_only, _assemble_skeleton, _refresh_single_md, changes_since, doc_excerpts
 from llm_light.indexer import index_files
 from llm_light.retrieval import retrieve, record_retrieval
 from llm_light.editor import parse_edit_blocks, apply_edits
@@ -950,6 +950,23 @@ def _is_followup_clarification(query: str) -> bool:
     return False
 
 
+def _doc_excerpts_text(query: str) -> str:
+    """The doc excerpts that go with `query` to a provider that cannot open files
+    (skeleton.doc_excerpts, #180). A clarification ("why?") names no doc, so it gets those
+    of the question it follows."""
+    if _is_meta(query):
+        return ""
+    if _is_followup_clarification(query):
+        from llm_light.commands import _history_text
+        with state.lock:
+            asked = [_history_text(m["content"]).split("\n\n", 1)[0]
+                     for m in state.conversation_history if m["role"] == "user"]
+        query = next((q for q in reversed(asked) if not _is_followup_clarification(q)), query)
+    docs = doc_excerpts(query)
+    return ("Project docs closest to the question (excerpts; the directory structure lists the others):\n"
+            f"{docs}\n\n") if docs else ""
+
+
 def _extra_dirs_note() -> str:
     """Names the directories /add-dir opened to the agent, which it would not look in
     unasked. Empty without them, or for a provider with no file tools, so the request is
@@ -1141,7 +1158,8 @@ def chat(query, auto_apply=False, use_index=True, context="", images=(), no_retr
     import re
     from llm_light.editor import _ANY_BLOCK
     current_blocks.append({"type": "text",
-                           "text": skeleton_note + _question_text(query, _with_images(context, images))})
+                           "text": (skeleton_note + ("" if no_retrieval else _doc_excerpts_text(query))
+                                    + _question_text(query, _with_images(context, images)))})
     current_blocks.extend(_image_blocks(images))
     messages = trimmed + [{"role": "user", "content": current_blocks}]
 
@@ -1343,7 +1361,7 @@ def _one_shot_turn(prompt, auto_apply, use_index, context="", images=()):
         skeleton = state.skeleton_context
 
     ctx_prefix = f"Retrieved Codebase Context:\n{retrieved_ctx}\n\n" if retrieved_ctx else ""
-    question = ctx_prefix + _question_text(prompt, _with_images(context, images))
+    question = ctx_prefix + _doc_excerpts_text(prompt) + _question_text(prompt, _with_images(context, images))
     image_blocks = _image_blocks(images)
     create_kwargs = dict(
         model=routed_model,

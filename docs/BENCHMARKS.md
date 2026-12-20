@@ -36,6 +36,7 @@ comparison, and this document now reflects that.
 | `benchmark_models.py` | Embedding models, hybrid fusion, and per-effort budgets on this repo | No | Free (models download on first run) |
 | `benchmark_router.py` | Effort tier and model the router picks for each question | No | Free (static model download on first run) |
 | `benchmark_session_cache.py` | Session cost of four routing policies under a prompt-cache model | No | Free (static model download on first run) |
+| `benchmark_doc_excerpts.py` | Which docs reach Gemini and Codex with a question, at several `DOC_EXCERPTS` limits (#180) | No | Free |
 | `benchmark_cache_warming.py` | What the startup warm and the idle heartbeat spend, run through the real `heartbeat()` and `warm_cache()` | No | Free |
 | `benchmark_answer_quality.py` | Answer quality of two variants on the same question, judged by Opus with swapped orders; Fable/Opus smoke | No (refuses with one); needs the Claude subscription | Subscription quota, about 150 CLI calls for `all` |
 | `benchmark_cli_session.py` | A whole subscription session through the real `chat()`: one resumed CLI session against the history re-sent each turn, judged by Opus | No (refuses with one); needs the Claude subscription | Subscription quota |
@@ -934,6 +935,18 @@ Live: it needs `claude auth login` (or `~/.llm_light_automation_token`) and spen
   | code, off (prototype only, 9 of 10: the last question hung and was stopped) | 2 | 3 | 4 | 9,531 / 29,450 | $0.0154 / $0.0167 | 8.9 / 8.5 |
 
   With a tool to open files the excerpts cost tokens and bought nothing: most are compacted to headings, and without them the model opens the file rather than answer from an outline. With no such tool they are the only route to the docs, and leaving them out loses doc answers. So Claude gets x, and Gemini and Codex keep y. Three limits. x ran first on every `docs` question, which pays cold writes against it; the other runs alternate, and the benchmark now does too. All of this went through the subscription's CLI path, so API-key mode, whose `read_file` is a different tool, is only modelled: `benchmark_session_cache.py` gives $0.6262 to $0.5084 per session (-19%) in fixture order, from a prefix of 17,080 to 4,692 tokens. And it is one repository, whose docs are unusually many; a repo with few docs saves less.
+- **Closest doc excerpts (#180), 2026-12-20, offline.** `LLM_LIGHT_DOC_EXCERPTS=<n>` sends Gemini and Codex the n excerpts closest to the question instead of all of them. `benchmark_doc_excerpts.py`, shipped skeleton and ranking, 33 docs: how often the doc that answers is sent, on the 10 questions of `doc_questions.json` and 15 new ones about other docs (`doc_questions_heldout.json`, written before any ranking was tried).
+
+  | Excerpts | Doc sent, 10 questions | Doc sent, 15 held-out | Skeleton and excerpts, tokens (held-out) |
+  |---|---|---|---|
+  | every one (default) | 10 | 15 | 17,684 |
+  | closest 4 | 9 | 12 | 7,030 |
+  | closest 6 | 9 | 13 | 7,745 |
+  | closest 8 | 9 | 14 | 8,515 |
+  | closest 10 | 9 | 14 | 9,308 |
+  | closest 12 | 9 | 14 | 10,124 |
+
+  Docs are ranked by the words they share with the question. A scratch script tried the embedding models on heading sections: at 8 docs the static one sent 8 and 12, all-mpnet-base-v2 9 and 14 after 126 s of embedding on a CPU. The held-out set helped choose between rankings, so it is not a clean test of the chosen one. An excerpt that is sent is the one sent today. Whether answers hold up without the others is not measured: `benchmark_answer_quality.py --experiment docs-ranked` compares 8 against every excerpt on the 25 questions, tools off, and spends subscription quota. The setting stays off until then.
 - Small samples: a difference of one pair is noise. Where a pair had no tools, a variant that would have read a file to recover is scored without that chance.
 
 ---

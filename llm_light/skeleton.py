@@ -1,5 +1,8 @@
 import hashlib
+import math
 import os
+import re
+from collections import Counter
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from llm_light.config import SKIP_DIRS
@@ -49,12 +52,15 @@ def _in_prompt(path: Path, tracked) -> bool:
     and every turn pays for them: on doc-only questions through the real agent path the
     smaller skeleton won 6 of 10 and lost none, at 54% less total input, because the
     model opens the file rather than answer from an outline. With no tool to open a
-    file it lost 7 of 10, so Gemini and Codex keep every excerpt (#142).
+    file it lost 7 of 10, so Gemini and Codex keep every excerpt (#142), or get the ones
+    closest to each question with it (doc_excerpts, #180).
     """
     if tracked is not None and path.as_posix() not in tracked:
         return False
-    if not _agent_can_open_docs():
-        return True
+    return not _agent_can_open_docs() or _always_in_prompt(path)
+
+
+def _always_in_prompt(path: Path) -> bool:
     name = path.name.lower()
     return name in _FULL_MD_NAMES or (name == _ROOT_README and len(path.parts) == 1)
 
@@ -383,8 +389,63 @@ def changes_since(old: dict, new: dict) -> str:
             lines.append(f"{path}, changed lines:\n" + "\n".join(diff[2:]))  # without the --- and +++ names
     return "\n".join(lines)
 
+def _docs_by_question() -> dict:
+    """{path: excerpt} of the docs left out of the skeleton because each question brings the
+    closest config.DOC_EXCERPTS of them. Empty when that is off, when no more docs than that
+    exist, or when the agent can open them itself."""
+    from llm_light import config
+    if not config.DOC_EXCERPTS or _agent_can_open_docs():
+        return {}
+    docs = {p: text for p, text in dict(state._skeleton_md_parts).items()
+            if text and not _always_in_prompt(Path(p))}
+    return docs if len(docs) > config.DOC_EXCERPTS else {}
+
+
+_doc_words = {}   # {path: (file hash, word counts)}
+
+
+def _words_of(path: str) -> Counter:
+    file_hash = state._skeleton_md_hashes.get(path)
+    if path not in _doc_words or _doc_words[path][0] != file_hash:
+        try:
+            text = Path(path).read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            text = ""
+        _doc_words[path] = (file_hash, _count_words(f"{path}\n{text}"))
+    return _doc_words[path][1]
+
+
+def _count_words(text: str) -> Counter:
+    return Counter(w for w in re.findall(r"[^\W_]+", text.lower()) if len(w) > 2)
+
+
+def doc_excerpts(question: str) -> str:
+    """The excerpts `question` brings (_docs_by_question), closest doc first.
+
+    Ranked by the words the question shares with the whole file (BM25), not with the
+    embedding models: those kept the answering doc for no more of 25 doc questions, and the
+    dense one took two minutes to embed 33 docs (#180). A question that shares no word with
+    any doc, for example one in another language, gets every excerpt."""
+    from llm_light import config
+    docs = _docs_by_question()
+    if not docs:
+        return ""
+    counts = {p: _words_of(p) for p in docs}
+    lengths = {p: sum(c.values()) for p, c in counts.items()}
+    mean = sum(lengths.values()) / len(docs) or 1
+    scores = dict.fromkeys(docs, 0.0)
+    for word in _count_words(question):
+        holding = sum(word in c for c in counts.values())
+        weight = math.log(1 + (len(docs) - holding + 0.5) / (holding + 0.5))
+        for p, c in counts.items():
+            scores[p] += weight * c[word] * 2.2 / (c[word] + 1.2 * (0.25 + 0.75 * lengths[p] / mean))
+    closest = sorted((p for p in docs if scores[p]), key=lambda p: -scores[p])[:config.DOC_EXCERPTS]
+    return "\n\n".join(docs[p] for p in closest or docs)
+
+
 def _assemble_skeleton() -> str:
-    docs = "\n\n".join(v for v in state._skeleton_md_parts.values() if v)
+    by_question = _docs_by_question()
+    docs = "\n\n".join(v for p, v in state._skeleton_md_parts.items() if v and p not in by_question)
     return state._skeleton_tree + ("\n\n" + docs if docs else "")
 
 def _refresh_single_md(path_str: str) -> bool:
