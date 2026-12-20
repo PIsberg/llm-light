@@ -132,6 +132,30 @@ def test_chat_without_attachments_excludes_nothing(turn):
     assert not turn.call_args.kwargs.get("exclude_files")
 
 
+@pytest.mark.parametrize("message", [
+    "thanks", "Thank you!", "thanks, that's all for now", "great, thanks a lot!", "hello there",
+    "good morning", "ok, bye", "Hey!"])
+def test_a_message_of_pleasantries_only_is_meta(message):
+    # "thanks, that's all for now" got 657 tokens of code (#374).
+    assert llm._is_meta(message)
+
+
+@pytest.mark.parametrize("message", [
+    "thanks, now fix the login bug", "hi, what does main do", "ok", "great", "yes",
+    "where is the goodbye message printed?", "thanks but why?", "good", "there"])
+def test_a_message_that_asks_or_answers_something_is_not(message):
+    assert not llm._is_meta(message)
+
+
+def test_no_benchmark_question_about_the_code_counts_as_meta():
+    from pathlib import Path
+    fixtures = Path(__file__).resolve().parents[1] / "fixtures"
+    for name in ("repo_questions", "repo_questions_heldout", "doc_questions", "doc_questions_heldout"):
+        for q in json.loads((fixtures / f"{name}.json").read_text(encoding="utf-8"))["questions"]:
+            if q["kind"] != "unrelated":
+                assert not llm._is_meta(q["question"]), q["question"]
+
+
 @pytest.fixture
 def review(turn, monkeypatch):
     """A /review turn through the functions the prompt calls; returns the request sent."""

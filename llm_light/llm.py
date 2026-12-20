@@ -51,6 +51,13 @@ def _word_signals(entries: dict) -> dict:
 _META_SIGNALS = frozenset({
     "hi", "hello", "help", "who are you", "what are you", "clear history", "compact"
 })
+# A message of nothing but pleasantries ("thanks, that's all for now", #374). At least one
+# must greet, thank or part: a bare "ok" or "great" may answer something the model asked.
+_PLEASANTRY = (r"(?:hi|hello|hey|thanks|thank you|bye|goodbye|see you|good (?:morning|afternoon|evening|night)"
+               r"|that'?s all|that is all)")
+_PLEASANTRIES = re.compile(
+    r"(?=.*\b" + _PLEASANTRY + r"\b)(?:(?:" + _PLEASANTRY
+    + r"|there|ok|okay|great|perfect|nice|cool|a lot|very much|so much|for now|for today)\b[\s,.!]*)+")
 _ARCH_SIGNALS = _word_signals({
     "architect": r"architect\w*", "architecture": r"architectures?",
     "design system": r"design systems?", "deeply": r"deeply",
@@ -906,10 +913,11 @@ _PRONOUN_REFS = frozenset({"that", "this", "it", "those", "these", "them"})
 
 
 def _is_meta(query: str) -> bool:
-    """A greeting or a request about the session ("hi", "help", "compact"), as a whole:
+    """A greeting, thanks or a request about the session ("hi", "help", "compact"), as a whole:
     routed to Haiku at low effort, and given no retrieved code (#324)."""
     q = query.lower()
-    return len(q.split()) < 5 and q.strip(" ?!.") in _META_SIGNALS
+    return ((len(q.split()) < 5 and q.strip(" ?!.") in _META_SIGNALS)
+            or _PLEASANTRIES.fullmatch(q.strip().replace(chr(8217), "'")) is not None)  # a curly apostrophe
 
 
 def _attached_files(context: str) -> set:

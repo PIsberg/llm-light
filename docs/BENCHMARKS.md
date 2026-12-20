@@ -440,10 +440,12 @@ scores separate further, and the mpnet floor can rise to 0.23. Commit e3f6e41
 | **0.22 / 0.23, sendable chunks (now)** | 31 | 6 | 12 | 11 | 0 / 55 |
 
 The result is the same at any mpnet floor from 0.23 to 0.25. "thanks, that's all
-for now" still gets context (mpnet 0.275). In the app, "hi" never reaches
-retrieval (`_META_SIGNALS`). While the dense vectors are still being computed, the
-static model alone checks every chunk as before: limited, it lost 2 of the 37
-tuning answers.
+for now" clears it (mpnet 0.275), but in the app a message of pleasantries only
+never reaches retrieval (`llm._is_meta`, #374), so there all 18 off-topic questions
+get nothing. While the dense vectors are still being computed, the static model
+alone checks every chunk as before: limited, it lost 2 of the 37 tuning answers.
+"write a haiku about autumn leaves" is then the one off-topic question of the 18
+that gets code.
 
 `--budgets` now passes each effort's detail count to selection and counts the
 context as that effort renders it (#329 changed both). `--budget-sweep`, right file
