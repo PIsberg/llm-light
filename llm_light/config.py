@@ -220,6 +220,11 @@ HYBRID_SCORE_GAP = 1.5
 _RETRIEVAL_BUDGET = {"low": 1_500, "medium": 3_000, "high": 6_000, "max": 9_000}
 MAX_HISTORY_TURNS       = 6       # compress+cap when stored turns exceed this
 SUMMARIZE_BATCH         = 3       # how many old turns to collapse into a summary at once
+# ... or when the stored turns hold more tokens than this and the next turn pays for them
+# in full anyway (llm._oversized_batch, #365). 0 leaves only the turn cap.
+# LLM_LIGHT_MAX_HISTORY_TOKENS.
+MAX_HISTORY_TOKENS      = _env_int("MAX_HISTORY_TOKENS", 6_000)
+HISTORY_CACHE_SECS      = 300     # the history's cache entry has the API's default 5 minutes
 
 # LLMLingua-2 prompt compression (optional; falls back silently if not installed).
 # See docs/llmlingua_plan.md. ON by default — opt out with LLM_LIGHT_LLMLINGUA=0.

@@ -649,6 +649,7 @@ Whether an effort change also invalidates the cached skeleton is model-specific 
 ```bash
 python tests/benchmarks/benchmark_session_cache.py
 python tests/benchmarks/benchmark_session_cache.py --gap 3 --output-scale 0.3 --effort-in-prefix
+python tests/benchmarks/benchmark_session_cache.py --history-limit   # MAX_HISTORY_TOKENS limits (#365)
 ```
 
 ### Results (2026-10-25)

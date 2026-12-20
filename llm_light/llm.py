@@ -528,15 +528,50 @@ def _run_pre_compact_hooks(trigger: str, focus: str = ""):
             print(f"  {_ANSI_DIM}PreCompact hook: {done['text']}{_ANSI_RESET}")
 
 
+def _history_tokens(messages) -> int:
+    """Estimated at 4 characters per token."""
+    total = 0
+    for message in messages:
+        content = message["content"]
+        if isinstance(content, list):
+            content = "".join(b.get("text", "") for b in content)
+        total += len(content) // 4
+    return total
+
+
+def _oversized_batch() -> int:
+    """How many of the oldest messages to summarise because the history is long, 0 for none
+    (#365). Six turns of long replies can hold 25,000 tokens.
+
+    Only when the next turn pays for the whole history anyway: a provider without a prompt
+    cache, a subscription turn with no CLI session to resume, or a cache entry past its 5
+    minutes. Compressing a cached history writes what is left again at 1.25x input: modelled,
+    a session that ends by turn 7 then costs up to 8% more on Sonnet and 87% more on Haiku,
+    and only a longer one gets it back (benchmark_session_cache.py). A live CLI session also
+    holds the files the agent read. The newest turn always stays, and a batch
+    under a quarter of the limit is left: the length is then in the newest turns, and a
+    summary of the rest (or of an earlier summary) would save nothing, turn after turn."""
+    history, limit = state.conversation_history, config.MAX_HISTORY_TOKENS
+    if not limit or state.cli_session or _history_tokens(history) <= limit:
+        return 0
+    cached = providers.active().has(CACHING) and not _agent_oauth()
+    if cached and time.time() - state.last_interaction < config.HISTORY_CACHE_SECS:
+        return 0
+    batch = min(SUMMARIZE_BATCH, len(history) // 2 - 1) * 2
+    return batch if batch > 0 and _history_tokens(history[:batch]) >= limit // 4 else 0
+
+
 def _maybe_compress_history():
-    if len(state.conversation_history) <= MAX_HISTORY_TURNS * 2:
+    over_cap = len(state.conversation_history) > MAX_HISTORY_TURNS * 2
+    batch_msgs = SUMMARIZE_BATCH * 2 if over_cap else _oversized_batch()
+    if not batch_msgs:
         return
     _run_pre_compact_hooks("auto")
-    batch_msgs   = SUMMARIZE_BATCH * 2
-    state.checkpoints.clear()  # their history lengths stop matching either way
-    # The next prompt carries the shorter history into a new CLI session, which is
-    # also what bounds a session: the old one grows with every file the agent reads.
-    state.cli_session = None
+    if over_cap:
+        state.checkpoints.clear()  # their history lengths stop matching either way
+        # The next prompt carries the shorter history into a new CLI session, which is
+        # also what bounds a session: the old one grows with every file the agent reads.
+        state.cli_session = None
     to_summarize = state.conversation_history[:batch_msgs]
     remaining    = state.conversation_history[batch_msgs:]
     try:
@@ -548,8 +583,12 @@ def _maybe_compress_history():
             {"role": "assistant", "content": "Understood, I have context from our earlier discussion."},
         ]
         state.conversation_history = summary_pair + remaining
+        state.checkpoints.clear()
         print(f" done")
     except Exception as e:
+        if not over_cap:
+            print(f"\n  {_T_ERR}  History compression failed ({e}); keeping it in full.")
+            return
         print(f"\n  {_T_ERR}  History compression failed ({e}) — truncating.")
         state.conversation_history = state.conversation_history[-(MAX_HISTORY_TURNS * 2):]
 
