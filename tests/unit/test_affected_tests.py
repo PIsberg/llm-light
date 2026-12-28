@@ -51,6 +51,15 @@ class TestAffectedTests(unittest.TestCase):
         cmd = at.build_test_command(["tests/test_a.py"], allowed=["python -m pytest"])
         self.assertEqual(cmd, "python -m pytest tests/test_a.py -q")
 
+    def test_build_command_quotes_a_path_with_a_space(self):
+        cmd = at.build_test_command(["my tests/test_a.py", "tests/test_b.py"], allowed=["python -m pytest"])
+        self.assertEqual(cmd, 'python -m pytest "my tests/test_a.py" tests/test_b.py -q')
+        from llm_light import tools
+        with mock.patch.object(config, "ALLOWED_COMMANDS", ["python -m pytest"]), \
+             mock.patch("subprocess.Popen", side_effect=OSError("not run in a test")):
+            out, _failed = tools.run_tool("shell", {"command": cmd}, root=self.root)
+        self.assertNotIn("allow", out)  # the quotes pass the command rule
+
     def test_build_command_none_without_pytest_entry(self):
         self.assertIsNone(at.build_test_command(["tests/test_a.py"], allowed=["npm test"]))
         self.assertIsNone(at.build_test_command([], allowed=["python -m pytest"]))

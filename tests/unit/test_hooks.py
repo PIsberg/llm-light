@@ -239,7 +239,7 @@ def test_edits_run_post_tool_use_before_the_commit(hook, project):
     committed = {}
     with patch.object(editor.git_manager, "is_git_repo", return_value=True), \
          patch.object(editor.git_manager, "auto_commit",
-                      side_effect=lambda files, _e: committed.update(
+                      side_effect=lambda files, _e, **_kw: committed.update(
                           {f: Path(f).read_text(encoding="utf-8") for f in files}) or False), \
          patch("sys.stdout", io.StringIO()):
         editor.apply_edits(edits, auto_apply=True)

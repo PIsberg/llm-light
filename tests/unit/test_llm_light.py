@@ -6288,6 +6288,16 @@ class TestStartChatLoop(unittest.TestCase):
             self.assertIn("Claude: x", ask.call_args.args[0])
             self.assertEqual(undo.called, reverted, picked)
 
+    def test_undo_names_an_edit_that_was_not_committed(self):
+        """An edit of a file with the user's own changes is taken back without a commit."""
+        import llm_light as cl
+        with patch("llm_light.git_manager.uncommitted_edit", return_value={"names": ["a.py", "b.py"]}), \
+             patch("llm_light.git_manager.undo_last_commit", return_value=True) as undo, \
+             patch.object(cl.main, "choose", return_value="yes") as ask:
+            self._run_start_chat(["/undo", "exit"])
+        self.assertIn("a.py, b.py", ask.call_args.args[0])
+        self.assertTrue(undo.called)
+
     def test_slash_menu_lists_commands_with_descriptions(self):
         """Typing "/" offers every command with what it does."""
         import llm_light.main as m
@@ -6924,7 +6934,8 @@ class TestGitManager(unittest.TestCase):
         # Should contain the latest commits
         self.assertTrue(any("Add file" in h for h in history))
 
-    def test_auto_commit_stages_all_when_no_files_provided(self):
+    def test_auto_commit_without_files_commits_nothing(self):
+        # It used to stage everything, the user's own work included. Nothing calls it so.
         from llm_light import git_manager
         # Modify multiple files
         Path("a.py").write_text("a = 1\n", encoding="utf-8")
@@ -6932,13 +6943,10 @@ class TestGitManager(unittest.TestCase):
         
         captured = io.StringIO()
         with patch("sys.stdout", captured):
-            # Pass empty list to stage all
             result = git_manager.auto_commit([], "Batch update")
-        
-        self.assertTrue(result)
-        # Both files should be committed
-        msg = git_manager.get_last_commit_message()
-        self.assertIn("Batch update", msg)
+
+        self.assertFalse(result)
+        self.assertNotIn("Batch update", git_manager.get_last_commit_message())
 
 
 class TestIndexGate(unittest.TestCase):

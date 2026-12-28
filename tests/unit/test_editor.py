@@ -464,6 +464,23 @@ class TestApplyEditsWrite(unittest.TestCase):
                         check_only=False)
         self.assertIn("x = 1", Path("c.py").read_text(encoding="utf-8"))
 
+    def test_file_saved_while_the_question_was_open_is_not_overwritten(self):
+        print("\n  ▶ TestApplyEditsWrite.test_file_saved_while_the_question_was_open_is_not_overwritten")
+        Path("d.py").write_bytes(b"x = 1\n")
+
+        def answer(*_args, **_kwargs):
+            Path("d.py").write_bytes(b"x = 1\nmine = True\n")   # saved in the editor meanwhile
+            return "yes"
+
+        out = io.StringIO()
+        with patch("sys.stdin") as mock_stdin, patch("llm_light.editor.choose", side_effect=answer), \
+             patch("sys.stdout", out):
+            mock_stdin.isatty.return_value = True
+            apply_edits([{"type": "edit", "path": "d.py", "search": "x = 1", "replace": "x = 2"}],
+                        check_only=False)
+        self.assertEqual(Path("d.py").read_bytes(), b"x = 1\nmine = True\n")
+        self.assertIn("changed on disk", out.getvalue())
+
     def test_keyboard_interrupt_cancels(self):
         print("\n  ▶ TestApplyEditsWrite.test_keyboard_interrupt_cancels")
         Path("foo.py").write_text("x = 1\n", encoding="utf-8")

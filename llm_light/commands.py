@@ -859,7 +859,7 @@ def checkpoint(question: str) -> dict:
     keeps it in state.checkpoints when the turn completes."""
     return {"question": question, "history_len": len(state.conversation_history),
             "head": git_manager.head_commit() if git_manager.is_git_repo() else None,
-            "turn": state.turn_count}
+            "turn": state.turn_count, "edits": git_manager.edit_seq()}
 
 
 def rewind_targets() -> list:
@@ -873,11 +873,12 @@ def rewind(index: int) -> str:
 
     Files go back with git reset --keep to the commit HEAD was at before that
     turn. It refuses, changing nothing, when a commit since is not one of
-    Claude's, or when a file it would reset has uncommitted edits. Edits the
-    agent made that were never committed are not tracked and stay as they are.
+    Claude's, or when a file it would reset has uncommitted edits. Edits written
+    into files with the user's own changes, which are not committed, are taken
+    back too, unless the file changed since.
     """
     cp = state.checkpoints[index]
-    reverted = 0
+    reverted, subjects = 0, []
     files_note = ""
     if cp["head"] is None:
         files_note = " The files were not changed (no git repository when that turn ran)."
@@ -894,6 +895,12 @@ def rewind(index: int) -> str:
         reverted = len(subjects)
     else:
         files_note = " The files were not changed (not in a git repository)."
+    had = git_manager.edit_seq()
+    kept = git_manager.take_back_since(cp.get("edits", had))
+    if kept:
+        files_note = f" {', '.join(kept)} changed since, so the edit in it stays."
+    elif git_manager.edit_seq() != had and not subjects:
+        files_note = ""  # nothing was committed, and the edits are back out
     del state.conversation_history[cp["history_len"]:]
     state.turn_count = cp["turn"]
     del state.checkpoints[index:]

@@ -447,9 +447,15 @@ def apply_edits(edits, check_only=False, explanation="", auto_apply=False):
     errors = []
     written_files = []
 
+    # Asked before writing: a commit must not hold the user's own changes.
+    in_repo = git_manager.is_git_repo()
+    mine = git_manager.uncommitted([r["path"] for r in applicable]) if in_repo else set()
+
     def _write_one(r):
         p = Path(r["path"])
         p.parent.mkdir(parents=True, exist_ok=True)
+        if r["path"] not in created and _read_text(p) != r["_old"]:
+            raise RuntimeError("it changed on disk since this edit was made; ask again")
         if r["path"] in created:
             p.write_text(r["_new"], encoding="utf-8")  # a new file: the platform's line ending
         else:
@@ -483,9 +489,20 @@ def apply_edits(edits, check_only=False, explanation="", auto_apply=False):
         for path in written_files:
             hooks.after_edit(path, new=path in created)
 
-    if written_files and git_manager.is_git_repo():
-        # Only offer the test run (and its revert) when the commit went in;
-        # otherwise "revert the last commit" would target an older commit.
-        if git_manager.auto_commit(written_files, explanation):
-            from llm_light.affected_tests import check_after_edit
-            check_after_edit(written_files)
+    # What the user had not committed stays uncommitted, with the edit in it; /undo takes
+    # the edit back from these files itself.
+    left_out = [path for path in written_files if path in mine or not in_repo]
+    for path in left_out:
+        if in_repo:
+            print(f"  {_T_EDIT}  {path}  {_ANSI_DIM}(not committed: it also holds your uncommitted "
+                  f"changes; /undo takes only the edit back){_ANSI_RESET}")
+    to_commit = [path for path in written_files if path not in left_out]
+    committed = bool(to_commit) and git_manager.auto_commit(to_commit, explanation, left_out=left_out)
+    before = {r["path"]: None if r["path"] in created else _encode(r["_old"]) for r in applicable}
+    git_manager.remember_uncommitted(
+        {path: (before[path], git_manager.file_bytes(path)) for path in left_out}, committed)
+    # Only offer the test run (and its revert) when there is an edit to revert;
+    # otherwise the revert would target an older commit.
+    if committed or (in_repo and git_manager.uncommitted_edit()):
+        from llm_light.affected_tests import check_after_edit
+        check_after_edit(written_files)

@@ -212,5 +212,244 @@ class TestAutoCommitFailures(unittest.TestCase):
         self.assertEqual(Path("a.py").read_text(encoding="utf-8"), "x = 2\n")
 
 
+
+class _RepoCase(unittest.TestCase):
+
+    def setUp(self):
+        import subprocess
+        import tempfile
+        import llm_light.state as state
+        self.tmpdir = tempfile.mkdtemp()
+        self.orig = os.getcwd()
+        os.chdir(self.tmpdir)
+        self.git = lambda *a: subprocess.run(["git", *a], capture_output=True, text=True).stdout.strip()
+        self.git("init", "-q")
+        self.git("config", "user.email", "test@example.com")
+        self.git("config", "user.name", "Test User")
+        self.git("config", "core.autocrlf", "false")
+        Path("sub").mkdir()
+        for name in ("a.py", "mine.py", "sub/b.py"):
+            Path(name).write_bytes(b"x = 1\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "init")
+        state.uncommitted_edits.clear()
+
+    def tearDown(self):
+        import shutil
+        import llm_light.state as state
+        os.chdir(self.orig)
+        state.uncommitted_edits.clear()
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def _quiet(self, call, *args, **kwargs):
+        import io
+        out = io.StringIO()
+        with patch("sys.stdout", out):
+            result = call(*args, **kwargs)
+        self.printed = out.getvalue()
+        return result
+
+    def _edit(self, *paths, new="x = 2\n"):
+        from llm_light.editor import apply_edits
+        self._quiet(apply_edits, [{"type": "edit", "path": p, "search": "x = 1\n", "replace": new} for p in paths],
+                    explanation="Set x", auto_apply=True)
+
+    def _undo(self):
+        return self._quiet(git_manager.undo_last_commit)
+
+    def _committed(self):
+        return self.git("show", "--name-only", "--format=", "HEAD").split()
+
+
+class TestOnlyTheEditIsCommitted(_RepoCase):
+    """The auto-commit took whatever was staged, and the user's own changes in the
+    edited file, into the Claude: commit; /undo then deleted them."""
+
+    def test_staged_work_stays_staged(self):
+        print("\n  ▶ TestOnlyTheEditIsCommitted.test_staged_work_stays_staged")
+        Path("mine.py").write_bytes(b"x = 'mine'\n")
+        Path("new.py").write_bytes(b"mine too\n")
+        self.git("add", "mine.py", "new.py")
+        self._edit("a.py")
+        self.assertEqual(self._committed(), ["a.py"])
+        self.assertEqual(self.git("diff", "--cached", "--name-only").split(), ["mine.py", "new.py"])
+        self.assertTrue(self._undo(), self.printed)
+        self.assertEqual(Path("a.py").read_bytes(), b"x = 1\n")
+        self.assertEqual(Path("mine.py").read_bytes(), b"x = 'mine'\n")
+        self.assertEqual(Path("new.py").read_bytes(), b"mine too\n")
+
+    def test_a_file_with_the_users_changes_is_not_committed(self):
+        print("\n  ▶ TestOnlyTheEditIsCommitted.test_a_file_with_the_users_changes_is_not_committed")
+        head = self.git("rev-parse", "HEAD")
+        Path("a.py").write_bytes(b"x = 1\nmine = True\n")
+        self._edit("a.py")
+        self.assertEqual(Path("a.py").read_bytes(), b"x = 2\nmine = True\n")
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertIn("not committed", self.printed)
+
+    def test_undo_takes_back_the_edit_and_keeps_the_users_changes(self):
+        print("\n  ▶ TestOnlyTheEditIsCommitted.test_undo_takes_back_the_edit_and_keeps_the_users_changes")
+        self._edit("mine.py")                                # an older commit of Claude's
+        head = self.git("rev-parse", "HEAD")
+        Path("a.py").write_bytes(b"x = 1\nmine = True\n")
+        self._edit("a.py")
+        self.assertTrue(self._undo(), self.printed)
+        self.assertEqual(Path("a.py").read_bytes(), b"x = 1\nmine = True\n")
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)  # not the older commit
+        self.assertTrue(self._undo(), self.printed)            # that one is next
+        self.assertEqual(Path("mine.py").read_bytes(), b"x = 1\n")
+
+    def test_undo_does_not_delete_a_file_git_does_not_know(self):
+        print("\n  ▶ TestOnlyTheEditIsCommitted.test_undo_does_not_delete_a_file_git_does_not_know")
+        Path("draft.py").write_bytes(b"x = 1\n# my draft\n")
+        self._edit("draft.py")
+        self.assertTrue(self._undo(), self.printed)
+        self.assertEqual(Path("draft.py").read_bytes(), b"x = 1\n# my draft\n")
+
+    def test_one_undo_takes_back_an_edit_that_was_partly_committed(self):
+        print("\n  ▶ TestOnlyTheEditIsCommitted.test_one_undo_takes_back_an_edit_that_was_partly_committed")
+        head = self.git("rev-parse", "HEAD")
+        Path("mine.py").write_bytes(b"x = 1\nmine = True\n")
+        self._edit("a.py", "mine.py")
+        self.assertEqual(self._committed(), ["a.py"])
+        self.assertTrue(self._undo(), self.printed)
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertEqual(Path("a.py").read_bytes(), b"x = 1\n")
+        self.assertEqual(Path("mine.py").read_bytes(), b"x = 1\nmine = True\n")
+
+    def test_undo_refuses_when_the_file_changed_since(self):
+        print("\n  ▶ TestOnlyTheEditIsCommitted.test_undo_refuses_when_the_file_changed_since")
+        self._edit("mine.py")
+        head = self.git("rev-parse", "HEAD")
+        Path("a.py").write_bytes(b"x = 1\nmine = True\n")
+        self._edit("a.py")
+        Path("a.py").write_bytes(b"x = 2\nmine = 'more'\n")
+        self.assertFalse(self._undo())
+        self.assertIn("a.py", self.printed)
+        self.assertEqual(self.git("rev-parse", "HEAD"), head)
+        self.assertEqual(Path("a.py").read_bytes(), b"x = 2\nmine = 'more'\n")
+
+    def test_brackets_in_a_name_are_not_a_pattern(self):
+        print("\n  ▶ TestOnlyTheEditIsCommitted.test_brackets_in_a_name_are_not_a_pattern")
+        # A Next.js route: as a git pattern "[id].py" is also "i.py" and "d.py".
+        for name in ("[id].py", "i.py"):
+            Path(name).write_bytes(b"x = 1\n")
+        self._quiet(git_manager.auto_commit, ["[id].py"], "Add a route")
+        self.assertEqual(self._committed(), ["[id].py"])
+        self.assertEqual(self.git("status", "--porcelain"), "?? i.py")
+
+    def test_no_change_is_no_commit(self):
+        print("\n  ▶ TestOnlyTheEditIsCommitted.test_no_change_is_no_commit")
+        # True would let the affected tests offer to revert "the last commit", an older one.
+        self.assertFalse(self._quiet(git_manager.auto_commit, ["a.py"], "Nothing"))
+        Path("mine.py").write_bytes(b"x = 'mine'\n")
+        self.assertFalse(self._quiet(git_manager.auto_commit, [], "Nothing named"))
+        self.assertEqual(self.git("log", "--format=%s"), "init")
+
+    def test_agent_edit_of_a_dirty_file_can_be_undone(self):
+        print("\n  ▶ TestOnlyTheEditIsCommitted.test_agent_edit_of_a_dirty_file_can_be_undone")
+        from llm_light import llm
+        Path("a.py").write_bytes(b"x = 1\nmine = True\n")
+        before = llm._git_modified_snapshot()
+        Path("a.py").write_bytes(b"x = 2\nmine = True\n")
+        Path("sub/b.py").write_bytes(b"x = 2\n")
+        self._quiet(llm._handle_agent_edits, before, "Set x", auto_apply=True)
+        self.assertEqual(self._committed(), ["sub/b.py"])
+        self.assertTrue(self._undo(), self.printed)
+        self.assertEqual(Path("a.py").read_bytes(), b"x = 1\nmine = True\n")
+        self.assertEqual(Path("sub/b.py").read_bytes(), b"x = 1\n")
+
+    def test_agent_rename_is_committed_whole(self):
+        print("\n  ▶ TestOnlyTheEditIsCommitted.test_agent_rename_is_committed_whole")
+        from llm_light import llm
+        before = llm._git_modified_snapshot()
+        self.git("mv", "a.py", "c.py")
+        self._quiet(llm._handle_agent_edits, before, "Rename a", auto_apply=True)
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertEqual(self.git("ls-files").split(), ["c.py", "mine.py", "sub/b.py"])
+
+    def test_rewind_takes_back_an_uncommitted_edit(self):
+        print("\n  ▶ TestOnlyTheEditIsCommitted.test_rewind_takes_back_an_uncommitted_edit")
+        from llm_light import commands, state
+        Path("mine.py").write_bytes(b"x = 1\nmine = True\n")
+        saved = (list(state.conversation_history), state.turn_count, list(state.checkpoints))
+        try:
+            state.checkpoints[:] = [commands.checkpoint("set x")]
+            self._edit("a.py", "mine.py")
+            with patch("llm_light.session.save"):
+                said = commands.rewind(0)
+        finally:
+            state.conversation_history[:], state.turn_count, state.checkpoints[:] = saved
+        self.assertIn("Rewound", said)
+        self.assertEqual(Path("a.py").read_bytes(), b"x = 1\n")
+        self.assertEqual(Path("mine.py").read_bytes(), b"x = 1\nmine = True\n")
+
+    def test_undo_of_the_first_commit_says_why_not(self):
+        print("\n  ▶ TestOnlyTheEditIsCommitted.test_undo_of_the_first_commit_says_why_not")
+        self.git("commit", "-q", "--amend", "-m", "Claude: init")
+        self.assertFalse(self._undo())
+        self.assertIn("first commit", self.printed)
+
+
+class TestInASubdirectory(_RepoCase):
+    """git status names files from the top of the repository. Started below it,
+    llm_light took them as its own paths: it called every agent edit "deleted by
+    the agent" and committed none."""
+
+    def setUp(self):
+        super().setUp()
+        os.chdir("sub")
+
+    def test_names_are_relative_to_the_current_directory(self):
+        print("\n  ▶ TestInASubdirectory.test_names_are_relative_to_the_current_directory")
+        Path("b.py").write_bytes(b"x = 2\n")
+        Path("../a.py").write_bytes(b"x = 2\n")
+        self.assertEqual(sorted(git_manager.get_modified_files()), ["../a.py", "b.py"])
+
+    def test_agent_edits_are_committed(self):
+        print("\n  ▶ TestInASubdirectory.test_agent_edits_are_committed")
+        from llm_light import llm
+        before = llm._git_modified_snapshot()
+        Path("b.py").write_bytes(b"x = 2\n")
+        self._quiet(llm._handle_agent_edits, before, "Set x", auto_apply=True)
+        self.assertNotIn("deleted", self.printed)
+        self.assertEqual(self._committed(), ["sub/b.py"])
+
+    def test_changed_since_a_commit(self):
+        print("\n  ▶ TestInASubdirectory.test_changed_since_a_commit")
+        tree = git_manager.tree_state()
+        self._edit("b.py")
+        self.assertEqual(self._committed(), ["sub/b.py"])
+        self.assertEqual(git_manager.changed_since(tree), ["b.py"])
+
+
+class TestUndoWithoutARepository(unittest.TestCase):
+
+    def test_undo_restores_the_files(self):
+        print("\n  ▶ TestUndoWithoutARepository.test_undo_restores_the_files")
+        import io
+        import tempfile
+        import llm_light.state as state
+        from llm_light.editor import apply_edits
+        orig = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp:
+            os.chdir(tmp)
+            state.uncommitted_edits.clear()
+            try:
+                Path("a.py").write_bytes(b"x = 1\n")
+                with patch("sys.stdout", io.StringIO()), \
+                     patch.object(git_manager, "is_git_repo", return_value=False), \
+                     patch.object(git_manager, "head_commit", return_value=None):
+                    apply_edits([{"type": "edit", "path": "a.py", "search": "x = 1\n", "replace": "x = 2\n"},
+                                 {"type": "new", "path": "pkg/new.py", "content": "y = 1\n"}], auto_apply=True)
+                    self.assertTrue(Path("pkg/new.py").exists())
+                    self.assertTrue(git_manager.undo_last_commit())
+                self.assertEqual(Path("a.py").read_bytes(), b"x = 1\n")
+                self.assertFalse(Path("pkg/new.py").exists())
+            finally:
+                os.chdir(orig)
+                state.uncommitted_edits.clear()
+
+
 if __name__ == "__main__":
     unittest.main()

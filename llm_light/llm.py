@@ -681,7 +681,7 @@ def _git_modified_snapshot():
     from llm_light import git_manager
     if not git_manager.is_git_repo():
         return {}
-    return {path: _snapshot_of(path) for path in git_manager.get_modified_files()}
+    return {path: _snapshot_of(path) for path in git_manager.get_modified_files(rename_sources=True)}
 
 
 def _snapshot_of(path):
@@ -764,10 +764,10 @@ def _handle_agent_edits(pre, explanation, auto_apply=False):
     """After an OAUTH turn: commit what the agent made dirty, and show, without
     committing, what it changed in files that already held the user's own
     uncommitted work. Committing those would mix the two, and /undo would
-    then take the user's work back too."""
+    then take the user's work back too; it takes back only the agent's part."""
+    from llm_light import git_manager
     new, changed, before = _agent_edits_since(pre)
-    if new:
-        _commit_agent_edits(new, explanation, auto_apply=auto_apply)
+    committed = bool(new) and _commit_agent_edits(new, explanation, auto_apply=auto_apply)
     if changed:
         from llm_light.ui import show_diff
         print()
@@ -777,18 +777,22 @@ def _handle_agent_edits(pre, explanation, auto_apply=False):
                 show_diff(path, now.decode("utf-8", "replace"),
                           old_content=old.decode("utf-8", "replace"))
             print(f"  {_T_EDIT}  {path}  {_ANSI_DIM}(edited by the agent, not committed: "
-                  f"it also holds your uncommitted changes){_ANSI_RESET}")
+                  f"it also holds your uncommitted changes; /undo takes only the edit back){_ANSI_RESET}")
+        git_manager.remember_uncommitted(
+            {path: (before[path], git_manager.file_bytes(path)) for path in changed
+             if isinstance(before[path], bytes)}, committed is True)
 
 
 def _commit_agent_edits(new_files, explanation, auto_apply=False):
     """Commit edits the OAUTH CLI agent made directly (outside our
     SEARCH/REPLACE pipeline). Shows a git diff per file first; if stdin is
-    interactive and auto_apply is False, asks before committing.
+    interactive and auto_apply is False, asks before committing. Returns
+    whether a commit was made.
     """
     from llm_light import git_manager
     files = sorted(new_files)
     if not files:
-        return
+        return False
 
     print()
     # Render the diff straight from git so we don't have to track old content
@@ -833,9 +837,9 @@ def _commit_agent_edits(new_files, explanation, auto_apply=False):
 
     if not commit:
         print(f"  {_T_EDIT}  Kept in working tree; not committed.\n")
-        return
+        return False
 
-    git_manager.auto_commit(files, explanation)
+    return git_manager.auto_commit(files, explanation)
 
 
 
