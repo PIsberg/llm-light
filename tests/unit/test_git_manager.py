@@ -448,6 +448,53 @@ class TestInASubdirectory(_RepoCase):
         self.assertEqual(git_manager.changed_since(tree), ["b.py"])
 
 
+class TestThroughALink(_RepoCase):
+    """git names the repository by its real path. Reached through a junction, or a short
+    name such as RUNNER~1, every file looked as if it were outside it: nothing was
+    committed, so /undo had nothing to take back. (On POSIX the current directory is
+    always the real path, so there this pins what already worked.)"""
+
+    def setUp(self):
+        super().setUp()
+        self.link = self.tmpdir + "-link"
+        self._link(self.tmpdir, self.link)
+        os.chdir(self.link)
+
+    def tearDown(self):
+        os.chdir(self.orig)
+        for link in (self.link, self.link + "-sub"):
+            if os.path.lexists(link):
+                os.rmdir(link) if os.name == "nt" else os.unlink(link)
+        super().tearDown()
+
+    @staticmethod
+    def _link(target, link):
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(target, link)
+        else:
+            os.symlink(target, link)
+
+    def test_the_edit_is_committed_and_undone(self):
+        print("\n  ▶ TestThroughALink.test_the_edit_is_committed_and_undone")
+        self._edit("a.py", "sub/b.py")
+        self.assertEqual(self._committed(), ["a.py", "sub/b.py"], self.printed)
+        self.assertTrue(self._undo(), self.printed)
+        self.assertEqual(Path("a.py").read_bytes(), b"x = 1\n")
+
+    def test_the_users_changes_are_seen(self):
+        print("\n  ▶ TestThroughALink.test_the_users_changes_are_seen")
+        Path("a.py").write_bytes(b"x = 1\nmine = True\n")
+        self.assertEqual(git_manager.uncommitted(["a.py", "sub/b.py"]), {"a.py"})
+
+    def test_a_link_to_a_directory_below_the_top(self):
+        print("\n  ▶ TestThroughALink.test_a_link_to_a_directory_below_the_top")
+        self._link(os.path.join(self.tmpdir, "sub"), self.link + "-sub")
+        os.chdir(self.link + "-sub")
+        Path("b.py").write_bytes(b"x = 5\n")
+        self.assertEqual(git_manager.get_modified_files(), ["b.py"])
+
+
 class TestUndoWithoutARepository(unittest.TestCase):
 
     def test_undo_restores_the_files(self):

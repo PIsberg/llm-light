@@ -68,9 +68,17 @@ def get_git_root(path: Optional[Path] = None) -> Optional[Path]:
     return None
 
 
+def _from_root(path: str, root: Path) -> str:
+    """A file as git names it from the top of its repository. Both by their real path, as
+    git gives the top: through a junction, or a short name such as RUNNER~1, the file would
+    look as if it were outside. A link that is itself the file is not followed."""
+    folder, name = os.path.split(os.path.abspath(path))
+    return os.path.relpath(os.path.join(os.path.realpath(folder), name), os.path.realpath(root))
+
+
 def _cwd_in_repo() -> str:
     """The current directory seen from the top of its repository, "" at the top."""
-    cwd = Path.cwd()
+    cwd = Path.cwd().resolve()
     for top in (cwd, *cwd.parents):
         if (top / ".git").exists():
             path = cwd.relative_to(top).as_posix()
@@ -133,9 +141,9 @@ def uncommitted(paths: Iterable[str]) -> Set[str]:
     does not know. Asked before an edit, it says which files hold the user's own work."""
     found = set()
     for root, files in _by_root(paths).items():
-        names = {os.path.normcase(os.path.relpath(f, root)): f for f in files}
+        names = {os.path.normcase(_from_root(f, root)): f for f in files}
         stdout, code = _run_git("--literal-pathspecs", "-C", str(root), "status", "--porcelain", "-z",
-                                "--untracked-files=all", "--", *(os.path.relpath(f, root) for f in files),
+                                "--untracked-files=all", "--", *(_from_root(f, root) for f in files),
                                 strip=False)
         if code != 0:
             continue
@@ -263,7 +271,7 @@ def _commit_one_root(root: Path, files: List[str], explanation: str, left_out: L
 
     kept = []
     for f in files:
-        rel_f = os.path.relpath(f, root)
+        rel_f = _from_root(f, root)
         code, message = _git_error(*git, "add", "--", rel_f)
         if code != 0 and not os.path.lexists(f):  # the old name of a file git already renamed
             gone, _ = _git_error(*git, "diff", "--cached", "--quiet", "--", rel_f)
