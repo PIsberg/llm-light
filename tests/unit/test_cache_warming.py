@@ -342,7 +342,7 @@ class TestWatcherSendsNoWarm(unittest.TestCase):
 
     def test_a_changed_md_file_sends_no_request(self):
         with patch.object(llm, "notify"):
-            self.assertEqual(self._requests(lambda: llm_light.refresh_md_file("README.md")), 0)
+            self.assertEqual(self._requests(lambda: llm_light.refresh_md_files(["README.md"])), 0)
         self.assertEqual(state.skeleton_context, "skeleton v2")
 
 

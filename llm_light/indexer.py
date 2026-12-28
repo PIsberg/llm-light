@@ -2,6 +2,7 @@ import os
 import io
 import json
 import threading
+import time
 import concurrent.futures
 from pathlib import Path
 from watchdog.events import FileSystemEventHandler
@@ -13,7 +14,7 @@ from llm_light.config import (
 from llm_light.ui import _T_RAG, _T_CACHE, _T_ERR, _ANSI_GREEN, _ANSI_YELLOW, _ANSI_BOLD, _ANSI_RESET, _ANSI_CYAN, notify
 import llm_light.state as state
 
-from llm_light.skeleton import _file_hash, _file_hash_parallel, _get_cached_paths, _invalidate_path_cache, _stat_tuple
+from llm_light.skeleton import _file_hash, _file_hash_parallel, _get_cached_paths, _stat_tuple, _visible_key
 from llm_light.parsing import chunk_file, embed_text
 from llm_light.executor import (
     auto_tune, start_embedder_background_load, set_top_k, _load_embedding_model,
@@ -180,7 +181,7 @@ def _atomic_write(path: Path, data) -> None:
 
 
 def _save_cache(embed_model: str) -> None:
-    # cache_io_lock serializes concurrent writers (multiple reindex timers);
+    # cache_io_lock serializes concurrent writers (the watcher and the dense pass);
     # combined with _atomic_write the on-disk cache can never be left partial.
     with state.cache_io_lock:
         try:
@@ -198,7 +199,10 @@ def _save_cache(embed_model: str) -> None:
             _LEGACY_INDEX.unlink(missing_ok=True)  # never read: see _decode_index
             _atomic_write(CACHE_MANIFEST, json.dumps(manifest))
         except Exception as e:
-            print(f"[Cache] Failed to save: {e}")
+            if threading.current_thread() is threading.main_thread():  # a one-shot run has no toolbar
+                print(f"[Cache] Failed to save: {e}")
+            else:
+                notify(f"could not save the index cache: {e}", error=True)
 
 def index_files(quiet=False, dense="background"):
     """Build or refresh the index. With config.HYBRID_RETRIEVAL it returns as
@@ -341,37 +345,50 @@ def _scan_sources(quiet):
 
 
 def _load_hybrid_cache(source_files, quiet):
-    """(cached entries for unchanged files, stale files). Vectors from a model
-    that is no longer configured are dropped, not the whole entry: a new
+    """(cached entries for unchanged files, stale files, the entries the stale files had).
+    Vectors from a model that is no longer configured are dropped, not the whole entry: a new
     dense model re-embeds in the background without re-chunking anything."""
     try:
         manifest = json.loads(CACHE_MANIFEST.read_text(encoding="utf-8"))
         cached_index = _decode_index(CACHE_INDEX.read_bytes())
         old_hashes = manifest["files"]
     except Exception:
-        return {}, list(source_files)
+        return {}, list(source_files), {}
     if manifest.get("chunk_format") != CHUNK_FORMAT:
-        return {}, list(source_files)
+        return {}, list(source_files), {}
     keep_fast = manifest.get("fast_model") == config.FAST_EMBED_MODEL
     keep_dense = manifest.get("embed_model") == config.DENSE_EMBED_MODEL
     by_file: dict = {}
     for cid, entry in cached_index.items():
         by_file.setdefault(cid.split("::", 1)[0], []).append((cid, entry))
-    cached, stale = {}, []
+    cached, stale, before = {}, [], {}
     for f in source_files:
         key = str(f)
+        into = cached
         if (state._file_hashes.get(key) or _file_hash(f)) != old_hashes.get(key) or key not in by_file:
             stale.append(f)
-            continue
-        for cid, entry in by_file[key]:
-            entry = {"text": entry["text"],
-                     **({"emb_fast": entry["emb_fast"]} if keep_fast and "emb_fast" in entry else {}),
-                     **({"emb": entry["emb"]} if keep_dense and "emb" in entry else {})}
-            cached[cid] = entry
+            into = before
+        for cid, entry in by_file.get(key, ()):
+            into[cid] = {"text": entry["text"],
+                         **({"emb_fast": entry["emb_fast"]} if keep_fast and "emb_fast" in entry else {}),
+                         **({"emb": entry["emb"]} if keep_dense and "emb" in entry else {})}
     if not quiet:
         print(f"{_T_CACHE} {_ANSI_GREEN}{len(source_files) - len(stale)}{_ANSI_RESET} files hit, "
               f"{_ANSI_YELLOW}{len(stale)}{_ANSI_RESET} stale/new.")
-    return cached, stale
+    return cached, stale, before
+
+
+def _entry(text, before):
+    """The index entry for a chunk of a changed file, with the vectors its earlier version
+    `before` had where what they were made from is the same: one line changed in a file of
+    67 chunks embedded all 67 again, 28 s of CPU for the dense model."""
+    entry = {"text": text}
+    if before is not None:
+        if "emb_fast" in before and before["text"] == text:
+            entry["emb_fast"] = before["emb_fast"]
+        if "emb" in before and embed_text(before["text"]) == embed_text(text):
+            entry["emb"] = before["emb"]
+    return entry
 
 
 def _ensure_fast_embedder(quiet):
@@ -392,7 +409,7 @@ def _index_files_hybrid(quiet, dense):
             print(f"{_T_RAG} No supported source files found.")
         return
     state.EMBED_MODEL = config.DENSE_EMBED_MODEL
-    store, stale = _load_hybrid_cache(source_files, quiet)
+    store, stale, before = _load_hybrid_cache(source_files, quiet)
 
     def _chunks(f):
         try:
@@ -403,7 +420,7 @@ def _index_files_hybrid(quiet, dense):
     with concurrent.futures.ThreadPoolExecutor() as pool:
         for chunks in pool.map(_chunks, stale):
             for c in chunks:
-                store[c["id"]] = {"text": c["text"]}
+                store[c["id"]] = _entry(c["text"], before.get(c["id"]))
 
     missing = [cid for cid, e in store.items() if "emb_fast" not in e]
     if missing:
@@ -437,7 +454,9 @@ def _index_files_hybrid(quiet, dense):
 
     state.dense_ready.clear()
     if need_dense == 0:
-        start_embedder_background_load(quiet=True)  # only query encoding needs it
+        if state.embedder is None:  # /clear comes here with the model loaded
+            global _embedder_load
+            _embedder_load = start_embedder_background_load(quiet=True)  # only query encoding needs it
         state.dense_ready.set()
     elif dense == "sync":
         _complete_dense_index()
@@ -445,20 +464,34 @@ def _index_files_hybrid(quiet, dense):
         threading.Thread(target=_complete_dense_index, daemon=True, name="llm-light-dense").start()
 
 
-def _complete_dense_index():
+_embedder_load = None    # the thread start_embedder_background_load() started, if any
+DENSE_SAVE_SECS = 30.0  # the most a quit can lose of the dense pass: 380 s for 1,400 chunks
+
+
+def _complete_dense_index(announce=True):
     """Give every chunk its dense vector, a batch at a time, then set
     state.dense_ready. Runs in the background; retrieval uses the static
-    vectors alone until it finishes."""
+    vectors alone until it finishes. It saves as it goes: a quit ends the
+    process without waiting for this thread, and until it saved on the way,
+    sessions shorter than the pass started it from nothing every time."""
     try:
+        if _embedder_load is not None:
+            _embedder_load.join()  # a file saved right after a warm start: do not load it twice
         if state.embedder is None or not state.embedder_ready.is_set():
             state.embedder = _load_embedding_model(state.EMBED_MODEL, quiet=True)
             state.embedder_ready.set()
         prefix = _DOC_PREFIX.get(state.EMBED_MODEL, "")
-        while not state.stop_event.is_set():
+        saved_at, unsaved = time.monotonic(), False
+        while True:
             with state.lock:
                 todo = [(cid, e["text"]) for cid, e in state.chunk_store.items() if "emb" not in e][:_DENSE_BATCH]
-            if not todo:
-                break
+                if not todo:
+                    # Under the lock: a re-index that adds chunks after this sees that no
+                    # pass is running and starts one (reindex_file).
+                    state.dense_ready.set()
+                    break
+            if state.stop_event.is_set():
+                break  # the next run goes on from what is saved
             with state.embedder_lock:
                 vecs = state.embedder.encode([prefix + embed_text(t) for _, t in todo], normalize_embeddings=True)
             with state.lock:
@@ -466,11 +499,14 @@ def _complete_dense_index():
                     entry = state.chunk_store.get(cid)
                     if entry is not None and entry["text"] == text:  # not re-chunked meanwhile
                         entry["emb"] = v
-        else:
-            return  # shutting down: the next run finishes from the cache
-        _save_cache(state.EMBED_MODEL)
-        state.dense_ready.set()
-        notify("dense index ready")
+            unsaved = True
+            if time.monotonic() - saved_at >= DENSE_SAVE_SECS:
+                _save_cache(state.EMBED_MODEL)
+                saved_at, unsaved = time.monotonic(), False
+        if unsaved:
+            _save_cache(state.EMBED_MODEL)
+        if announce and state.dense_ready.is_set():
+            notify("dense index ready")
     except Exception as e:
         notify(f"dense index failed ({e}); using the static model only", error=True)
 
@@ -480,33 +516,39 @@ def _chunks_for_file(filepath):
     return [k for k in state.chunk_store if k == filepath or k.startswith(prefix)]
 
 def reindex_file(path):
+    """Chunk and embed one file again and swap its chunks in. Returns how many it has now,
+    None when nothing was done. In hybrid mode chunks may be left without a dense vector:
+    state.dense_ready is then cleared, and apply_changes() starts the pass that adds them."""
     hybrid = config.HYBRID_RETRIEVAL and state.hybrid_index
     if hybrid:
         state.fast_ready.wait()
     if state.embedder is None and not hybrid:
-        return
+        return None
     path = _project_path(path)
     try:
-        p      = Path(path)
-        text   = p.read_text(encoding="utf-8", errors="ignore")
-        chunks = chunk_file(path, text)
-        entries = [{"text": c["text"]} for c in chunks]
+        p = Path(path)
+        # Both before the text: a write in between then shows as a change next time.
+        stat, digest = _stat_tuple(p), _file_hash(p)
+        chunks = chunk_file(path, p.read_text(encoding="utf-8", errors="ignore"))
+        with state.lock:
+            before = {k: state.chunk_store[k] for k in _chunks_for_file(path)}
+        entries = [_entry(c["text"], before.get(c["id"])) for c in chunks]
 
-        if hybrid and state.fast_embedder is not None:
-            fast = state.fast_embedder.encode([c["text"] for c in chunks], normalize_embeddings=True)
-            for entry, v in zip(entries, fast):
+        todo = [e for e in entries if "emb_fast" not in e]
+        if todo and hybrid and state.fast_embedder is not None:
+            fast = state.fast_embedder.encode([e["text"] for e in todo], normalize_embeddings=True)
+            for entry, v in zip(todo, fast):
                 entry["emb_fast"] = v
-        # In hybrid mode the dense model may still be loading; the background
-        # pass then fills these chunks in with the rest.
-        if state.embedder is not None and (not hybrid or state.embedder_ready.is_set()):
+        todo = [e for e in entries if "emb" not in e]
+        if todo and not hybrid:
             doc_prefix = _DOC_PREFIX.get(state.EMBED_MODEL, "")
             with state.embedder_lock:
                 embeddings = state.embedder.encode(
-                    [doc_prefix + embed_text(c["text"]) for c in chunks],
+                    [doc_prefix + embed_text(e["text"]) for e in todo],
                     normalize_embeddings=True,
                     batch_size=256,
                 )
-            for entry, emb in zip(entries, embeddings):
+            for entry, emb in zip(todo, embeddings):
                 entry["emb"] = emb
 
         with state.lock:
@@ -515,30 +557,19 @@ def reindex_file(path):
             for chunk, entry in zip(chunks, entries):
                 state.chunk_store[chunk["id"]] = entry
 
-        state._file_hashes[path] = _file_hash(p)
-        stat = _stat_tuple(p)
+        state._file_hashes[path] = digest
         if stat is not None:
             state._file_stats[path] = list(stat)
-        _save_cache(state.EMBED_MODEL)
-        notify(f"re-indexed {path} ({len(chunks)} chunks)")
+        return len(chunks)
     except Exception as e:
         notify(f"could not re-index {path}: {e}", error=True)
+        return None
 
 def _chunk_label(chunk_id):
     if "::" in chunk_id:
         path, method = chunk_id.rsplit("::", 1)
         return f"{Path(path).name}::{method}"
     return Path(chunk_id).name
-
-
-_file_timers: dict = {}
-
-def _debounce(src: str, fn, delay: float = 1.5) -> None:
-    if src in _file_timers:
-        _file_timers[src].cancel()
-    t = threading.Timer(delay, fn)
-    _file_timers[src] = t
-    t.start()
 
 
 def _remove_file_from_index(path: str) -> None:
@@ -548,86 +579,143 @@ def _remove_file_from_index(path: str) -> None:
             del state.chunk_store[k]
     state._file_hashes.pop(path, None)
     state._file_stats.pop(path, None)
-    if state.EMBED_MODEL:
+
+
+# ---------------------------------------------------------------------------
+# The file watcher. Events only note a path; one thread applies them together,
+# so a branch switch is one listing of the files and one write of the index.
+# ---------------------------------------------------------------------------
+
+WATCH_QUIET_SECS = 1.5   # apply the changes once no event has come for this long,
+WATCH_MAX_SECS = 10.0    # or this long after the first, however busy a file is
+
+_changes: dict = {}      # project path -> True when a file may have come or gone
+_changes_lock = threading.Lock()
+_first_change = _last_change = 0.0
+_applier = None          # the thread that will apply them
+
+
+def _note_change(path: str, listing: bool) -> None:
+    global _first_change, _last_change
+    with _changes_lock:
+        _last_change = time.monotonic()
+        if not _changes:
+            _first_change = _last_change
+        _changes[path] = listing or _changes.get(path, False)
+        _start_applier()
+
+
+def _start_applier() -> None:
+    """The thread that applies the noted changes, unless one is waiting to. Not a
+    threading.Timer per file: those are not daemons, and an exit waited for each."""
+    global _applier
+    if _applier is None:
+        _applier = threading.Thread(target=_apply_when_quiet, daemon=True, name="llm-light-reindex")
+        _applier.start()
+
+
+def _apply_when_quiet() -> None:
+    global _applier
+    while True:
+        with _changes_lock:
+            if not _changes or state.stop_event.is_set():
+                _applier = None
+                return
+            wait = min(_last_change + WATCH_QUIET_SECS, _first_change + WATCH_MAX_SECS) - time.monotonic()
+        if wait > 0:
+            state.stop_event.wait(wait)
+            continue
+        state.indexing_done.wait()  # the first index pass reads the files itself, and replaces the store
+        try:
+            apply_changes()
+        except Exception as e:
+            notify(f"could not follow the file changes: {e}", error=True)
+
+
+def apply_changes() -> None:
+    """Bring the skeleton and the index up to date with the noted changes. Each path is
+    taken as it is on disk now, whichever events named it: a file an editor replaced on
+    save is one that changed."""
+    with _changes_lock:
+        changes = dict(_changes)
+        _changes.clear()
+    if not changes:
+        return
+    from llm_light.llm import refresh_md_files, refresh_skeleton_only
+    refresh_md_files([p for p in changes if Path(p).suffix.lower() == ".md"])
+    listing = any(changes.values())
+    if listing:
+        refresh_skeleton_only()  # lists the project's files again
+
+    # The project's files as the first index took them: what .gitignore excludes is none of
+    # them, so a build's output or a secrets file written during a session stays out.
+    listed = {_visible_key(str(p)): str(p) for p in _get_cached_paths()}
+    names = dict.fromkeys(listed.get(_visible_key(p)) for p in changes)
+    gone = []
+    if listing:
+        # By name, not by event: a directory moved in or out names itself, not its files.
+        present = set(listed.values())
+        gone = [n for n in list(state._file_hashes) if n not in present]
+        names.update(dict.fromkeys(n for n in listed.values() if n not in state._file_hashes))
+    for name in gone:
+        _remove_file_from_index(name)
+
+    done = {}
+    for name in names:
+        if (name and Path(name).suffix.lower() in INDEXABLE_EXTENSIONS and not state.stop_event.is_set()
+                and _content_changed(name)):
+            count = reindex_file(name)
+            if count is not None:
+                done[name] = count
+    if (gone or done) and state.EMBED_MODEL:
         _save_cache(state.EMBED_MODEL)
+    if done:
+        what = next(iter(done)) if len(done) == 1 else f"{len(done)} files"
+        chunks = sum(done.values())
+        notify(f"re-indexed {what} ({chunks} chunk{'' if chunks == 1 else 's'})")
+
+    if done and state.hybrid_index:
+        with state.lock:
+            # A pass that is running (dense_ready unset) finds the new chunks itself.
+            start = state.dense_ready.is_set() and any("emb" not in e for e in state.chunk_store.values())
+            if start:
+                state.dense_ready.clear()
+        if start:
+            threading.Thread(target=_complete_dense_index, args=(False,), daemon=True,
+                             name="llm-light-dense").start()
+
+
+def _content_changed(name: str) -> bool:
+    """False for a file saved without a change, and for one that is gone."""
+    try:
+        return _file_hash(Path(name)) != state._file_hashes.get(name)
+    except OSError:
+        return False
 
 
 class SourceHandler(FileSystemEventHandler):
+    """Notes what changed for apply_changes(), on watchdog's thread."""
+
     @staticmethod
-    def _watched(src):
-        """The event's project path, or None for files the index skips
-        (.git, .venv, node_modules, the cache directory, ...)."""
+    def _note(src, listing):
         path = _project_path(src)
-        return None if _is_skipped(Path(path)) else path
+        # What the index skips: .git, .venv, node_modules, the cache directory, ...
+        if not _is_skipped(Path(path)):
+            _note_change(path, listing)
 
     def on_modified(self, event):
-        if event.is_directory:
-            return
-        src = self._watched(event.src_path)
-        if src is None:
-            return
-        ext = Path(src).suffix.lower()
-        if ext == ".md":
-            from llm_light.llm import refresh_md_file
-            _debounce(src, lambda s=src: refresh_md_file(s))
-        elif ext in INDEXABLE_EXTENSIONS:
-            _debounce(src, lambda s=src: reindex_file(s))
+        # An image or a log is in neither the index nor the skeleton's text.
+        if not event.is_directory and Path(event.src_path).suffix.lower() in (INDEXABLE_EXTENSIONS | {".md"}):
+            self._note(event.src_path, False)
 
     def on_created(self, event):
-        if event.is_directory:
-            return
-        src = self._watched(event.src_path)
-        if src is None:
-            return
-        ext = Path(src).suffix.lower()
-        if ext == ".md":
-            from llm_light.llm import refresh_md_file
-            _debounce(src, lambda s=src: refresh_md_file(s))
-        elif ext in INDEXABLE_EXTENSIONS:
-            from llm_light.llm import refresh_skeleton_only
-            _debounce(src, lambda s=src: reindex_file(s))
-            refresh_skeleton_only()
+        if not event.is_directory:
+            self._note(event.src_path, True)
 
     def on_deleted(self, event):
-        if event.is_directory:
-            return
-        src = self._watched(event.src_path)
-        if src is None:
-            return
-        ext = Path(src).suffix.lower()
-        if src in _file_timers:
-            _file_timers.pop(src).cancel()
-        if ext in INDEXABLE_EXTENSIONS:
-            _remove_file_from_index(src)
-        if ext == ".md":
-            from llm_light.llm import refresh_md_file
-            refresh_md_file(src)
-        else:
-            from llm_light.llm import refresh_skeleton_only
-            refresh_skeleton_only()
+        # A directory too: moving one out of the project is this one event on Windows.
+        self._note(event.src_path, True)
 
     def on_moved(self, event):
-        if event.is_directory:
-            return
-        src, dest   = self._watched(event.src_path), self._watched(event.dest_path)
-        if src is None and dest is None:
-            return
-        # One side is None when the file moved into or out of a skipped dir.
-        src_ext     = Path(src).suffix.lower() if src else ""
-        dest_ext    = Path(dest).suffix.lower() if dest else ""
-        for p in (src, dest):
-            if p in _file_timers:
-                _file_timers.pop(p).cancel()
-        if src_ext in INDEXABLE_EXTENSIONS:
-            _remove_file_from_index(src)
-        if dest_ext in INDEXABLE_EXTENSIONS:
-            _debounce(dest, lambda d=dest: reindex_file(d))
-        if src_ext == ".md":
-            state._skeleton_md_hashes.pop(src, None)
-            state._skeleton_md_parts.pop(src, None)
-        if dest_ext == ".md":
-            from llm_light.llm import refresh_md_file
-            _debounce(dest, lambda d=dest: refresh_md_file(d))
-        else:
-            from llm_light.llm import refresh_skeleton_only
-            refresh_skeleton_only()
+        self._note(event.src_path, True)
+        self._note(event.dest_path, True)

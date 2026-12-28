@@ -171,11 +171,11 @@ dense_ready = threading.Event()
 last_retrieval_mode = ""   # for /why: which vectors the last retrieval used
 embedder_load_error: Exception | None = None
 
-# Serializes calls into state.embedder.encode(). Several watchdog debounce
-# timers can fire concurrently (one per changed file), and PyTorch CPU
-# inference is not guaranteed safe under concurrent forward passes.
+# Serializes calls into state.embedder.encode(). A question, the dense pass and
+# routing can all want it at once, and PyTorch CPU inference is not guaranteed
+# safe under concurrent forward passes.
 embedder_lock = threading.Lock()
 
-# Serializes on-disk cache writes (index.npz + manifest.json). Without it two
-# concurrent reindex_file() timers can interleave writes and corrupt the cache.
+# Serializes on-disk cache writes (index.npz + manifest.json). Without it the
+# file watcher and the dense pass can interleave writes and corrupt the cache.
 cache_io_lock = threading.Lock()

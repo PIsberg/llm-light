@@ -39,6 +39,7 @@ The test suite is organized into multiple directories, each serving a specific p
 | `test_retrieval.py` | RAG retrieval, deduplication, filtering |
 | `test_editor.py` | Edit parsing (where a block ends), SEARCH matching (whole lines, one place, indentation, comments), apply edits |
 | `test_indexer.py` | File indexing, chunking, caching |
+| `test_watcher.py` | What a file event does to the index and the skeleton: gitignored files, batches, which chunks are embedded again |
 | `test_mocks.py` | MockManager for synthetic testing |
 
 <details>

@@ -370,14 +370,14 @@ Other flags: `--model <name>` pins the model from the start (as `/model` does), 
 The script runs three concurrent threads to keep your workflow seamless:
 
 * **Main Thread:** Handles the input loop, retrieves relevant chunks per query, and manages the conversation history.
-* **Watchdog:** Monitors your directory for file saves. If a source file changes, it automatically re-chunks and re-embeds it; and when a source file is created, deleted or moved, or a tracked `.md` file the skeleton quotes changes, your next question says so. The system prompt itself takes the new version at the next conversation (`/clear`), after an hour without a question, or when the changes are many. Files under `.git`, `.venv`, `node_modules` and other skipped directories are ignored. It reports in the toolbar (`re-indexed calc.py (2 chunks)`), never in the middle of a reply.
+* **Watchdog:** Monitors your directory for file saves. If a source file changes, it re-chunks it and embeds the chunks whose text changed; changes that come together (a branch switch, a formatter) are taken in one pass, 1.5 s after the last. When a file is created, deleted or moved, or a tracked `.md` file the skeleton quotes changes, your next question says so. The system prompt itself takes the new version at the next conversation (`/clear`), after an hour without a question, or when the changes are many. Files `.gitignore` excludes and those under `.git`, `.venv`, `node_modules` and other skipped directories are ignored. It reports in the toolbar (`re-indexed calc.py (2 chunks)`), never in the middle of a reply.
 * **Heartbeat Daemon (API-key mode only):** Keeps the Anthropic prompt cache warm while you step away. Disabled in OAuth/Pro-subscription mode, where each turn spawns a fresh `claude` CLI subprocess and there is no persistent process to keep warm.
 
 ### Embedding Models (hybrid retrieval)
 Code is indexed twice, by two models that are good at different questions:
 
 * **`static-retrieval-mrl-en-v1`** (static embeddings, no transformer): indexes this repo's 1,400 chunks in about 2 s on a CPU, so retrieval works from the first question. Best of six models measured at questions that name code ("where is `retry_with_backoff` used?").
-* **`all-mpnet-base-v2`**: about 380 s for the same chunks, so it runs in the background while you work, and its vectors are cached. Best at questions that describe behaviour without naming it ("where do we wait longer between attempts?").
+* **`all-mpnet-base-v2`**: about 380 s for the same chunks, so it runs in the background while you work, and its vectors are cached as they are made: a session that ends first leaves the rest to the next one. Best at questions that describe behaviour without naming it ("where do we wait longer between attempts?").
 
 Once both are ready, each chunk's similarity to the question is z-scored per model and averaged. On 35 questions about this repo, the file that answers the question reached the model's context for 23, against 15 with mpnet alone (the setup before this change), and the 6 off-topic questions still got no context. Measure on your own changes with `python tests/benchmarks/benchmark_models.py`. `LLM_LIGHT_HYBRID=0` switches back to a single model picked by repository size (`all-MiniLM-L6-v2` under 50 files, `all-mpnet-base-v2` from 50 up).
 

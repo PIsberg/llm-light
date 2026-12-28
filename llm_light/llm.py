@@ -25,7 +25,7 @@ import llm_light.state as state
 from llm_light import providers, permissions
 from llm_light import esc_key
 from llm_light.providers.base import NotLoggedIn, AGENT, CACHING, EFFORT, SHELL, TOP_TIER, USD_BUDGET, USAGE
-from llm_light.skeleton import build_skeleton, _refresh_tree_only, _assemble_skeleton, _refresh_single_md, changes_since, doc_excerpts
+from llm_light.skeleton import build_skeleton, _refresh_tree_only, _assemble_skeleton, _refresh_single_md, _tracked_md, changes_since, doc_excerpts
 from llm_light.indexer import index_files
 from llm_light.retrieval import retrieve, record_retrieval
 from llm_light.edit_blocks import strip_edit_blocks
@@ -935,10 +935,15 @@ def full_refresh(quiet=False):
 def refresh_skeleton_only():
     _apply_skeleton(_refresh_tree_only())
 
-def refresh_md_file(path_str: str):
-    if _refresh_single_md(path_str):
+def refresh_md_files(paths: list) -> None:
+    if not paths:
+        return
+    tracked = _tracked_md()
+    changed = [p for p in paths if _refresh_single_md(p, tracked)]
+    if changed:
         _apply_skeleton(_assemble_skeleton())
-        notify(f"{path_str} changed; your next question carries it")
+        what = changed[0] if len(changed) == 1 else f"{len(changed)} Markdown files"
+        notify(f"{what} changed; your next question carries {'it' if len(changed) == 1 else 'them'}")
 
 
 _CLARIFY_PHRASES = frozenset({

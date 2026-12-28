@@ -50,12 +50,11 @@ def _refresh_exports():
         "_lint_via_treesitter": linter._lint_via_treesitter,
         "_chunk_label": indexer._chunk_label,
         "_chunks_for_file": indexer._chunks_for_file,
-        "_debounce": indexer._debounce,
         "_remove_file_from_index": indexer._remove_file_from_index,
         "_load_cache": indexer._load_cache,
         "_save_cache": indexer._save_cache,
         "_file_hash": indexer._file_hash,
-        "SourceHandler": globals().get("SourceHandler", indexer.SourceHandler),
+        "SourceHandler": indexer.SourceHandler,
         "index_files": globals().get("index_files", indexer.index_files),
         "reindex_file": globals().get("reindex_file", indexer.reindex_file),
         "_build_compressed_tree": skeleton._build_compressed_tree,
@@ -103,7 +102,6 @@ def _refresh_exports():
         "_skeleton_md_hashes": state._skeleton_md_hashes,
         "_skeleton_md_parts": state._skeleton_md_parts,
         "_file_hashes": state._file_hashes,
-        "_file_timers": indexer._file_timers,
         "skeleton_context": state.skeleton_context,
         "stop_event": state.stop_event,
     }
@@ -129,7 +127,6 @@ _MODULE_ATTR_MAP = {
     "retrieve": [(llm, "retrieve")],
     "index_files": [(llm, "index_files")],
     "_run_command": [(executor, "_run_command")],
-    "_debounce": [(indexer, "_debounce")],
     "_remove_file_from_index": [(indexer, "_remove_file_from_index")],
     "_WANTED_LANGS": [(config, "_WANTED_LANGS")],
     "is_test_mode": [(config, "is_test_mode")],
@@ -156,7 +153,6 @@ _MODULE_ATTR_MAP = {
     "_skeleton_md_hashes": [(state, "_skeleton_md_hashes")],
     "_skeleton_md_parts": [(state, "_skeleton_md_parts")],
     "_file_hashes": [(state, "_file_hashes")],
-    "_file_timers": [(indexer, "_file_timers")],
     "stop_event": [(state, "stop_event")],
 }
 
@@ -174,7 +170,6 @@ _SYNC_TARGETS = (
              "last_interaction", "EMBED_MODEL", "TOP_K", "embedder",
              "_skeleton_md_hashes", "_skeleton_md_parts", "_file_hashes",
              "stop_event")),
-    (indexer, ("_file_timers",)),
     (main, ("full_refresh", "chat", "one_shot", "warm_cache", "heartbeat",
             "print_session_summary", "_run_command")),
     (llm, ("warm_cache", "_update_skeleton")),
@@ -206,7 +201,7 @@ warm_cache = _wrap(llm.warm_cache)
 heartbeat = _wrap(main.heartbeat)
 full_refresh = _wrap(llm.full_refresh)
 refresh_skeleton_only = _wrap(llm.refresh_skeleton_only)
-refresh_md_file = _wrap(llm.refresh_md_file)
+refresh_md_files = _wrap(llm.refresh_md_files)
 chat = _wrap(llm.chat)
 one_shot = _wrap(llm.one_shot)
 start_chat = _wrap(main.start_chat)
@@ -221,79 +216,7 @@ _load_cache = _wrap(indexer._load_cache)
 _chunk_with_treesitter = _wrap(parsing._chunk_with_treesitter)
 
 
-def _remove_file_from_index(path):
-    _sync_bindings()
-    module_hashes = getattr(sys.modules[__name__], "_file_hashes", {})
-    module_store = getattr(sys.modules[__name__], "chunk_store", {})
-    with state.lock:
-        for k in _chunks_for_file(path):
-            state.chunk_store.pop(k, None)
-            module_store.pop(k, None)
-    state._file_hashes.pop(path, None)
-    module_hashes.pop(path, None)
-    globals()["_file_hashes"] = module_hashes
-    globals()["chunk_store"] = module_store
-    if state.EMBED_MODEL:
-        _save_cache(state.EMBED_MODEL)
-    _refresh_exports()
-
-
-class SourceHandler(indexer.SourceHandler):
-    def on_modified(self, event):
-        if event.is_directory:
-            return
-        src = event.src_path
-        ext = Path(src).suffix.lower()
-        if ext == ".md":
-            _debounce(src, lambda s=src: refresh_md_file(s))
-        elif ext in INDEXABLE_EXTENSIONS:
-            _debounce(src, lambda s=src: reindex_file(s))
-
-    def on_created(self, event):
-        if event.is_directory:
-            return
-        src = event.src_path
-        ext = Path(src).suffix.lower()
-        if ext == ".md":
-            _debounce(src, lambda s=src: refresh_md_file(s))
-        elif ext in INDEXABLE_EXTENSIONS:
-            _debounce(src, lambda s=src: reindex_file(s))
-            refresh_skeleton_only()
-
-    def on_deleted(self, event):
-        if event.is_directory:
-            return
-        src = event.src_path
-        ext = Path(src).suffix.lower()
-        if src in _file_timers:
-            _file_timers.pop(src).cancel()
-        if ext in INDEXABLE_EXTENSIONS:
-            _remove_file_from_index(src)
-        if ext == ".md":
-            refresh_md_file(src)
-        else:
-            refresh_skeleton_only()
-
-    def on_moved(self, event):
-        if event.is_directory:
-            return
-        src, dest = event.src_path, event.dest_path
-        src_ext = Path(src).suffix.lower()
-        dest_ext = Path(dest).suffix.lower()
-        for p in (src, dest):
-            if p in _file_timers:
-                _file_timers.pop(p).cancel()
-        if src_ext in INDEXABLE_EXTENSIONS:
-            _remove_file_from_index(src)
-        if dest_ext in INDEXABLE_EXTENSIONS:
-            _debounce(dest, lambda d=dest: reindex_file(d))
-        if src_ext == ".md":
-            state._skeleton_md_hashes.pop(src, None)
-            state._skeleton_md_parts.pop(src, None)
-        if dest_ext == ".md":
-            _debounce(dest, lambda d=dest: refresh_md_file(d))
-        else:
-            refresh_skeleton_only()
+_remove_file_from_index = _wrap(indexer._remove_file_from_index)
 
 
 class _LLMLightModule(types.ModuleType):

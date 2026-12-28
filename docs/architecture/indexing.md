@@ -45,10 +45,12 @@ text: // filepath
 
 ### Incremental Indexing
 
-- Only changed files are re-chunked and re-embedded
-- Cache is loaded on startup, avoiding redundant work
-- File watcher triggers re-index on save
-- Debounced at 1.5s to avoid rapid re-indexing
+- Only changed files are re-chunked, and only their changed chunks are embedded again (`indexer._entry()`). The dense vector stands for the path and the body, so a new import keeps it. A one-line edit in `llm.py` (67 chunks) took 28 s to reach the index when the whole file was embedded, and takes 1.8 s now, 1.5 s of it the wait below
+- The cache is loaded on startup, avoiding redundant work
+- The dense pass saves every `DENSE_SAVE_SECS` (30 s). A quit does not wait for it, and it needs minutes on a project of any size, so without this every shorter session began it from nothing
+- The file watcher (`SourceHandler`) only notes the changed paths. One daemon thread applies them together (`apply_changes()`) once no event has come for `WATCH_QUIET_SECS` (1.5 s), or `WATCH_MAX_SECS` (10 s) after the first. A branch switch is then one `git ls-files` and one or two writes of the index
+- Each path is taken as it is on disk at that point, not by the kind of event. A file has to be in the project's own listing (`skeleton._get_cached_paths()`), so what `.gitignore` excludes stays out of the index; a listed file the index does not have is added, and an indexed one that is no longer listed is removed
+- Changes made while the first index pass runs wait for it to finish
 
 <details>
 <summary>View PlantUML Source</summary>
@@ -94,7 +96,7 @@ if (HYBRID_RETRIEVAL?\n(default on; LLM_LIGHT_HYBRID=0 turns it off)) then (yes)
     if (Chunks still missing dense vectors?) then (yes)
       if (dense mode) then (background)
         :all-mpnet-base-v2 encodes\na batch at a time (~380 s cold);
-        :Store emb, save cache;
+        :Store emb, save the cache\nevery 30 s and at the end;
       elseif (sync) then
         :Same, but wait for it;
       else (skip: one-shot run)
@@ -144,9 +146,10 @@ stop
 
 note right
   Incremental Indexing:
-  - Only changed files re-indexed
-  - File watcher on save
-  - Debounced at 1.5s
+  - Only changed files re-chunked,
+    only changed chunks embedded
+  - File watcher: one pass 1.5 s
+    after the last change
   - Never loads index.pkl
     (deleted if found)
 end note

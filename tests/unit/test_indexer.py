@@ -1,5 +1,5 @@
 """
-Tests for llm_light.indexer — _chunks_for_file, _debounce, _remove_file_from_index,
+Tests for llm_light.indexer — _chunks_for_file, _remove_file_from_index,
 _load_cache, reindex_file, index_files.
 """
 
@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 os.environ.setdefault("ANTHROPIC_API_KEY", "sk-ant-dummy-test-key")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
-from llm_light.indexer import _chunks_for_file, _debounce, _encode_index
+from llm_light.indexer import _chunks_for_file, _encode_index
 
 
 class TestChunksForFile(unittest.TestCase):
@@ -64,30 +64,6 @@ class TestChunksForFile(unittest.TestCase):
         self.assertNotIn("FooBar.java", result)
         self.assertIn("Foo.java", result)
         self.assertIn("Foo.java::method1", result)
-
-
-class TestDebounce(unittest.TestCase):
-
-    def test_debounce_cancels_previous_and_schedules_new(self):
-        print("\n  ▶ TestDebounce.test_debounce_cancels_previous_and_schedules_new")
-        import llm_light as cl
-        calls = []
-        fn = lambda: calls.append(1)
-        _debounce("test_key", fn, delay=0.001)
-        self.assertIn("test_key", cl._file_timers)
-        cl._file_timers.pop("test_key").cancel()
-
-    def test_debounce_replaces_existing(self):
-        print("\n  ▶ TestDebounce.test_debounce_replaces_existing")
-        import llm_light as cl
-        fn1 = lambda: None
-        fn2 = lambda: None
-        _debounce("replace_key", fn1, delay=60)
-        timer1 = cl._file_timers.get("replace_key")
-        _debounce("replace_key", fn2, delay=60)
-        timer2 = cl._file_timers.get("replace_key")
-        self.assertIsNot(timer1, timer2)
-        cl._file_timers.pop("replace_key").cancel()
 
 
 class TestRemoveFileFromIndex(unittest.TestCase):
@@ -299,7 +275,7 @@ class TestWatcherPaths(unittest.TestCase):
         from llm_light import indexer
         seen = []
         event = MagicMock(is_directory=False, src_path=os.path.join(".", "pkg", "mod.py"))
-        with patch.object(indexer, "_debounce", side_effect=lambda src, fn: seen.append(src)):
+        with patch.object(indexer, "_note_change", side_effect=lambda src, listing: seen.append(src)):
             indexer.SourceHandler().on_modified(event)
         self.assertEqual(seen, [os.path.join("pkg", "mod.py")])
 
@@ -309,15 +285,13 @@ class TestWatcherPaths(unittest.TestCase):
         # those files into the project index.
         from llm_light import indexer
         seen = []
-        with patch.object(indexer, "_debounce", side_effect=lambda src, fn: seen.append(src)), \
-             patch.object(indexer, "_remove_file_from_index") as removed:
+        with patch.object(indexer, "_note_change", side_effect=lambda src, listing: seen.append(src)):
             for parts in ((".venv", "lib", "x.py"), ("node_modules", "a", "b.js"),
                           (".llm_light_cache", "y.py"), (".git", "z.py")):
                 ev = MagicMock(is_directory=False, src_path=os.path.join(".", *parts))
                 indexer.SourceHandler().on_modified(ev)
                 indexer.SourceHandler().on_deleted(ev)
         self.assertEqual(seen, [])
-        removed.assert_not_called()
 
 
 class TestIndexFilesLight(unittest.TestCase):
@@ -399,14 +373,17 @@ class TestBackgroundNotices(unittest.TestCase):
         import io
         import numpy as np
         import llm_light.state as st
-        from llm_light.indexer import reindex_file
+        from llm_light import indexer
         from llm_light.ui import current_notice
         Path("calc.py").write_text("def f():\n    return 1\n", encoding="utf-8")
         st.embedder = MagicMock()
         st.embedder.encode.return_value = np.array([[0.1, 0.2, 0.3]])
         out = io.StringIO()
-        with patch("llm_light.indexer._save_cache"), patch("sys.stdout", out):
-            reindex_file(os.path.join(".", "calc.py"))
+        event = MagicMock(is_directory=False, src_path=os.path.join(".", "calc.py"))
+        with patch("llm_light.indexer._save_cache"), patch.object(indexer, "_start_applier"), \
+             patch("sys.stdout", out):
+            indexer.SourceHandler().on_modified(event)
+            indexer.apply_changes()
         self.assertEqual(out.getvalue(), "")
         self.assertIn("calc.py", current_notice())
 
@@ -462,7 +439,7 @@ class TestBackgroundNotices(unittest.TestCase):
              patch.object(llm, "_refresh_single_md", return_value=True), \
              patch.object(llm, "_assemble_skeleton", return_value="sk"):
             llm.refresh_skeleton_only()
-            llm.refresh_md_file("README.md")
+            llm.refresh_md_files(["README.md"])
         warm.assert_not_called()
 
 
@@ -550,7 +527,7 @@ class TestCacheFormat(unittest.TestCase):
             {"embed_model": "m", "files": {"x.py": ix._file_hash(Path("x.py"))}}), encoding="utf-8")
         with patch("builtins.print"):
             store, stale = ix._load_cache([Path("x.py")], "m", {}, quiet=True)
-            hstore, hstale = ix._load_hybrid_cache([Path("x.py")], quiet=True)
+            hstore, hstale, _ = ix._load_hybrid_cache([Path("x.py")], quiet=True)
         self.assertEqual((store, stale), ({}, [Path("x.py")]))
         self.assertEqual((hstore, hstale), ({}, [Path("x.py")]))
 
@@ -565,7 +542,7 @@ class TestCacheFormat(unittest.TestCase):
             ix._save_cache("m")
             with patch("builtins.print"):
                 store, stale = ix._load_cache([Path("x.py")], "m", {}, quiet=True)
-                hstore, hstale = ix._load_hybrid_cache([Path("x.py")], quiet=True)
+                hstore, hstale, _ = ix._load_hybrid_cache([Path("x.py")], quiet=True)
         self.assertEqual(stale, [])
         self.assertEqual(store["x.py::x"]["text"], "def x(): pass")
         self.assertEqual(hstale, [])

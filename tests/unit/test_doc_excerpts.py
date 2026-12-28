@@ -68,7 +68,7 @@ def test_an_edited_doc_is_ranked_by_its_new_text(project):
     skeleton.build_skeleton()
     assert _bodies(skeleton.doc_excerpts("What about zebras?")) != {"style-body"}
     Path("docs/STYLE.md").write_text("# Heading\nAll about zebras. style-body", encoding="utf-8")
-    skeleton._refresh_single_md(str(Path("docs/STYLE.md")))
+    skeleton._refresh_single_md(str(Path("docs/STYLE.md")), skeleton._tracked_md())
     assert _bodies(skeleton.doc_excerpts("What about zebras?")) == {"style-body"}
 
 
