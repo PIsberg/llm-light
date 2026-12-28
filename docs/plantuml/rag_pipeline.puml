@@ -22,7 +22,7 @@ partition "1. Query Routing" {
   else (low/greeting)
     :effort = low\nmodel = Haiku\nmax_tokens = 2,048;
   endif
-  :Set retrieval budget:\nlow=1.5K, med=3K, high=6K, max=9K tokens;
+  :Set retrieval budget:\nlow=1.5K, med=3K, high=6K, max=6K tokens;
 }
 
 partition "2. Chunk Retrieval (hybrid, default)" {
@@ -32,7 +32,7 @@ partition "2. Chunk Retrieval (hybrid, default)" {
   else (dense pass running)
     :Static scores alone;
   endif
-  if (Any model's best score >= its\nHYBRID_MIN_SCORE (0.22 / 0.21)?) then (no)
+  if (Any model's best score >= its\nHYBRID_MIN_SCORE (0.22 / 0.23),\ntest files' chunks left out?) then (no)
     :Send no context\n(off-topic question);
     stop
   else (yes)

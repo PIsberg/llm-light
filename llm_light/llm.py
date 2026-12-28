@@ -24,8 +24,8 @@ from llm_light.ui import (
 import llm_light.state as state
 from llm_light import providers, permissions
 from llm_light import esc_key
-from llm_light.providers.base import NotLoggedIn, AGENT, EFFORT, SHELL, TOP_TIER, USD_BUDGET, USAGE
-from llm_light.skeleton import build_skeleton, _refresh_tree_only, _assemble_skeleton, _refresh_single_md
+from llm_light.providers.base import NotLoggedIn, AGENT, CACHING, EFFORT, SHELL, TOP_TIER, USD_BUDGET, USAGE
+from llm_light.skeleton import build_skeleton, _refresh_tree_only, _assemble_skeleton, _refresh_single_md, changes_since, doc_excerpts
 from llm_light.indexer import index_files
 from llm_light.retrieval import retrieve, record_retrieval
 from llm_light.editor import parse_edit_blocks, apply_edits
@@ -51,6 +51,13 @@ def _word_signals(entries: dict) -> dict:
 _META_SIGNALS = frozenset({
     "hi", "hello", "help", "who are you", "what are you", "clear history", "compact"
 })
+# A message of nothing but pleasantries ("thanks, that's all for now", #374). At least one
+# must greet, thank or part: a bare "ok" or "great" may answer something the model asked.
+_PLEASANTRY = (r"(?:hi|hello|hey|thanks|thank you|bye|goodbye|see you|good (?:morning|afternoon|evening|night)"
+               r"|that'?s all|that is all)")
+_PLEASANTRIES = re.compile(
+    r"(?=.*\b" + _PLEASANTRY + r"\b)(?:(?:" + _PLEASANTRY
+    + r"|there|ok|okay|great|perfect|nice|cool|a lot|very much|so much|for now|for today)\b[\s,.!]*)+")
 _ARCH_SIGNALS = _word_signals({
     "architect": r"architect\w*", "architecture": r"architectures?",
     "design system": r"design systems?", "deeply": r"deeply",
@@ -528,15 +535,50 @@ def _run_pre_compact_hooks(trigger: str, focus: str = ""):
             print(f"  {_ANSI_DIM}PreCompact hook: {done['text']}{_ANSI_RESET}")
 
 
+def _history_tokens(messages) -> int:
+    """Estimated at 4 characters per token."""
+    total = 0
+    for message in messages:
+        content = message["content"]
+        if isinstance(content, list):
+            content = "".join(b.get("text", "") for b in content)
+        total += len(content) // 4
+    return total
+
+
+def _oversized_batch() -> int:
+    """How many of the oldest messages to summarise because the history is long, 0 for none
+    (#365). Six turns of long replies can hold 25,000 tokens.
+
+    Only when the next turn pays for the whole history anyway: a provider without a prompt
+    cache, a subscription turn with no CLI session to resume, or a cache entry past its 5
+    minutes. Compressing a cached history writes what is left again at 1.25x input: modelled,
+    a session that ends by turn 7 then costs up to 8% more on Sonnet and 87% more on Haiku,
+    and only a longer one gets it back (benchmark_session_cache.py). A live CLI session also
+    holds the files the agent read. The newest turn always stays, and a batch
+    under a quarter of the limit is left: the length is then in the newest turns, and a
+    summary of the rest (or of an earlier summary) would save nothing, turn after turn."""
+    history, limit = state.conversation_history, config.MAX_HISTORY_TOKENS
+    if not limit or state.cli_session or _history_tokens(history) <= limit:
+        return 0
+    cached = providers.active().has(CACHING) and not _agent_oauth()
+    if cached and time.time() - state.last_interaction < config.HISTORY_CACHE_SECS:
+        return 0
+    batch = min(SUMMARIZE_BATCH, len(history) // 2 - 1) * 2
+    return batch if batch > 0 and _history_tokens(history[:batch]) >= limit // 4 else 0
+
+
 def _maybe_compress_history():
-    if len(state.conversation_history) <= MAX_HISTORY_TURNS * 2:
+    over_cap = len(state.conversation_history) > MAX_HISTORY_TURNS * 2
+    batch_msgs = SUMMARIZE_BATCH * 2 if over_cap else _oversized_batch()
+    if not batch_msgs:
         return
     _run_pre_compact_hooks("auto")
-    batch_msgs   = SUMMARIZE_BATCH * 2
-    state.checkpoints.clear()  # their history lengths stop matching either way
-    # The next prompt carries the shorter history into a new CLI session, which is
-    # also what bounds a session: the old one grows with every file the agent reads.
-    state.cli_session = None
+    if over_cap:
+        state.checkpoints.clear()  # their history lengths stop matching either way
+        # The next prompt carries the shorter history into a new CLI session, which is
+        # also what bounds a session: the old one grows with every file the agent reads.
+        state.cli_session = None
     to_summarize = state.conversation_history[:batch_msgs]
     remaining    = state.conversation_history[batch_msgs:]
     try:
@@ -548,8 +590,12 @@ def _maybe_compress_history():
             {"role": "assistant", "content": "Understood, I have context from our earlier discussion."},
         ]
         state.conversation_history = summary_pair + remaining
+        state.checkpoints.clear()
         print(f" done")
     except Exception as e:
+        if not over_cap:
+            print(f"\n  {_T_ERR}  History compression failed ({e}); keeping it in full.")
+            return
         print(f"\n  {_T_ERR}  History compression failed ({e}) — truncating.")
         state.conversation_history = state.conversation_history[-(MAX_HISTORY_TURNS * 2):]
 
@@ -595,7 +641,11 @@ def _apply_effort(create_kwargs: dict, effort: str) -> None:
         ]
 
 
-def _build_system_blocks(skeleton):
+def _build_system_blocks(skeleton, ttl="1h"):
+    # ttl=None is the API's default 5 minutes, for a run of one turn (#367): its tool
+    # rounds and retries follow within seconds, so it would pay 2x input for an hour
+    # it does not use, against 1.25x. A second -p run within 5 minutes still reads it.
+    #
     # Skeleton uses the 1-hour extended TTL: it changes only when source files
     # or .md docs are edited (rare within a session), so the 5-minute default
     # forces unnecessary cache writes on idle conversations. The 1h variant
@@ -608,7 +658,7 @@ def _build_system_blocks(skeleton):
     blocks = [
         {"type": "text", "text": system},
         {"type": "text", "text": skeleton,
-         "cache_control": {"type": "ephemeral", "ttl": "1h"}},
+         "cache_control": {"type": "ephemeral", **({"ttl": ttl} if ttl else {})}},
     ]
     return blocks
 
@@ -755,9 +805,62 @@ def _commit_agent_edits(new_files, explanation, auto_apply=False):
 
 
 def _apply_skeleton(new_skeleton):
+    # last_interaction stays: it paces the warm of the entry the conversation uses, which
+    # a change leaves in place (plan_skeleton).
     with state.lock:
         state.skeleton_context = new_skeleton
-        state.last_interaction = time.time()
+        state.skeleton_parts = {"text": new_skeleton, "paths": state._skeleton_paths,
+                                "docs": dict(state._skeleton_md_parts)}
+
+
+# A note may hold this share of the text a rewrite would write again. A rewrite writes the
+# skeleton at 2x input and the history at 1.25x, once; the note is new input on every later
+# turn, so at a quarter it would cost more within about five to eight turns.
+_NOTE_SHARE = 4
+
+
+def plan_skeleton() -> tuple:
+    """(skeleton, note): the skeleton the next turn sends, and what changed since it was
+    written, for the question.
+
+    The skeleton comes before the messages in the cached prefix, so sending a new one
+    rewrites its 1-hour entry and the whole history's (on a subscription, the resumed CLI
+    session's). A conversation therefore keeps the one it started with and names the
+    changes (#364). It takes the current one when there is nothing to protect: no history,
+    an entry past its hour, a provider without a prompt cache, or a note so long that the
+    rewrite costs less."""
+    with state.lock:
+        current, parts, frozen = state.skeleton_context, state.skeleton_parts, state.frozen_skeleton
+        history = list(state.conversation_history)
+    if (not frozen or not history or not parts or parts["text"] != current
+            or time.time() - frozen["at"] >= config.CACHE_LIFETIME_SECS
+            or not providers.active().has(CACHING)):
+        return current, ""
+    changes = changes_since(frozen, parts)
+    if not changes:
+        return frozen["text"], ""
+    note = ("[Project changes since the directory structure and the docs in the system prompt "
+            f"were written; these apply:\n{changes}]\n")
+    rewritten = len(current) + sum(len(str(m.get("content", ""))) for m in history)
+    if len(note) * _NOTE_SHARE > rewritten:
+        return current, ""
+    return frozen["text"], note
+
+
+def _keep_skeleton(skeleton: str) -> None:
+    """The turn about to run sends `skeleton`: later turns of the conversation keep it."""
+    with state.lock:
+        frozen, parts = state.frozen_skeleton, state.skeleton_parts
+        if not frozen or frozen["text"] != skeleton:
+            frozen = parts if parts and parts["text"] == skeleton else None
+        state.frozen_skeleton = {**frozen, "at": time.time()} if frozen else None
+
+
+def touch_skeleton() -> None:
+    """A request just read or wrote the kept skeleton's cache entry: its hour starts again."""
+    with state.lock:
+        if state.frozen_skeleton:
+            state.frozen_skeleton["at"] = time.time()
 
 def _update_skeleton():
     _apply_skeleton(build_skeleton())
@@ -796,7 +899,7 @@ def refresh_skeleton_only():
 def refresh_md_file(path_str: str):
     if _refresh_single_md(path_str):
         _apply_skeleton(_assemble_skeleton())
-        notify(f"{path_str} changed; system prompt rebuilt")
+        notify(f"{path_str} changed; your next question carries it")
 
 
 _CLARIFY_PHRASES = frozenset({
@@ -810,10 +913,11 @@ _PRONOUN_REFS = frozenset({"that", "this", "it", "those", "these", "them"})
 
 
 def _is_meta(query: str) -> bool:
-    """A greeting or a request about the session ("hi", "help", "compact"), as a whole:
+    """A greeting, thanks or a request about the session ("hi", "help", "compact"), as a whole:
     routed to Haiku at low effort, and given no retrieved code (#324)."""
     q = query.lower()
-    return len(q.split()) < 5 and q.strip(" ?!.") in _META_SIGNALS
+    return ((len(q.split()) < 5 and q.strip(" ?!.") in _META_SIGNALS)
+            or _PLEASANTRIES.fullmatch(q.strip().replace(chr(8217), "'")) is not None)  # a curly apostrophe
 
 
 def _attached_files(context: str) -> set:
@@ -826,7 +930,7 @@ def _is_followup_clarification(query: str) -> bool:
 
     Returns True only when there's prior conversation history AND the query
     is a short clarification ("why?", "explain that", "more"). Skipping
-    retrieval on these saves the full retrieval token budget (1.5K-9K) per
+    retrieval on these saves the full retrieval token budget (1.5K-6K) per
     turn — they would have pulled chunks based on noise anyway, since
     pronouns don't embed meaningfully.
     """
@@ -844,6 +948,23 @@ def _is_followup_clarification(query: str) -> bool:
     if len(words) <= 4 and any(w in _PRONOUN_REFS for w in words):
         return True
     return False
+
+
+def _doc_excerpts_text(query: str) -> str:
+    """The doc excerpts that go with `query` to a provider that cannot open files
+    (skeleton.doc_excerpts, #180). A clarification ("why?") names no doc, so it gets those
+    of the question it follows."""
+    if _is_meta(query):
+        return ""
+    if _is_followup_clarification(query):
+        from llm_light.commands import _history_text
+        with state.lock:
+            asked = [_history_text(m["content"]).split("\n\n", 1)[0]
+                     for m in state.conversation_history if m["role"] == "user"]
+        query = next((q for q in reversed(asked) if not _is_followup_clarification(q)), query)
+    docs = doc_excerpts(query)
+    return ("Project docs closest to the question (excerpts; the directory structure lists the others):\n"
+            f"{docs}\n\n") if docs else ""
 
 
 def _extra_dirs_note() -> str:
@@ -940,10 +1061,11 @@ def _report_plan(planned, file=None):
               "shift+tab or /permissions leaves plan mode.", file=file)
 
 
-def chat(query, auto_apply=False, use_index=True, context="", images=()):
+def chat(query, auto_apply=False, use_index=True, context="", images=(), no_retrieval=""):
     """One interactive turn. `context` (attached files, !command output) goes
     after the question; routing and retrieval see the typed question only, so
-    an attached file cannot push a short question to the top tier.
+    an attached file cannot push a short question to the top tier. `no_retrieval` says why
+    this question gets no retrieved code, for /why; empty, it is retrieved for as usual.
 
     Returns True when the turn completed, False when it was interrupted or failed.
     Both of those are reported here and swallowed, so a caller that goes on to
@@ -964,7 +1086,10 @@ def chat(query, auto_apply=False, use_index=True, context="", images=()):
 
     from llm_light.indexer import _chunk_label
     skipped_reason = None
-    if not use_index:
+    if no_retrieval:
+        retrieved_ctx, hits = "", []
+        skipped_reason = no_retrieval
+    elif not use_index:
         retrieved_ctx, hits = "", []
         skipped_reason = "index still building"
         print(
@@ -1006,10 +1131,9 @@ def chat(query, auto_apply=False, use_index=True, context="", images=()):
                      routing=_last_route_info.copy() if _last_route_info else None,
                      retrieved_tokens=len(retrieved_ctx) // 4)
 
-    with state.lock:
-        skeleton = state.skeleton_context
-
     _maybe_compress_history()
+    skeleton, skeleton_note = plan_skeleton()
+    _keep_skeleton(skeleton)
     # After compressing: it shortens the history and clears the checkpoints,
     # and /rewind cuts the history at this length (#274).
     from llm_light.commands import checkpoint
@@ -1033,7 +1157,9 @@ def chat(query, auto_apply=False, use_index=True, context="", images=()):
         })
     import re
     from llm_light.editor import _ANY_BLOCK
-    current_blocks.append({"type": "text", "text": _question_text(query, _with_images(context, images))})
+    current_blocks.append({"type": "text",
+                           "text": (skeleton_note + ("" if no_retrieval else _doc_excerpts_text(query))
+                                    + _question_text(query, _with_images(context, images)))})
     current_blocks.extend(_image_blocks(images))
     messages = trimmed + [{"role": "user", "content": current_blocks}]
 
@@ -1099,6 +1225,7 @@ def chat(query, auto_apply=False, use_index=True, context="", images=()):
             has_usage = _record_usage(usage, routed_model)
             with state.lock:
                 state.last_interaction = time.time()
+            touch_skeleton()
 
             state.turn_count += 1
             turns = state.turn_count
@@ -1234,12 +1361,12 @@ def _one_shot_turn(prompt, auto_apply, use_index, context="", images=()):
         skeleton = state.skeleton_context
 
     ctx_prefix = f"Retrieved Codebase Context:\n{retrieved_ctx}\n\n" if retrieved_ctx else ""
-    question = ctx_prefix + _question_text(prompt, _with_images(context, images))
+    question = ctx_prefix + _doc_excerpts_text(prompt) + _question_text(prompt, _with_images(context, images))
     image_blocks = _image_blocks(images)
     create_kwargs = dict(
         model=routed_model,
         max_tokens=max_tok,
-        system=_build_system_blocks(skeleton),
+        system=_build_system_blocks(skeleton, ttl=None),
         messages=[{"role": "user", "content": [{"type": "text", "text": question}, *image_blocks]
                    if image_blocks else question}],
         extra_headers=_EXTENDED_CACHE_HEADERS,

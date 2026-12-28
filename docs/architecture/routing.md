@@ -5,7 +5,7 @@
 
 `route_query()` (`llm.py`) classifies every query into one of the four effort tiers using a two-signal hybrid:
 
-**0. Greetings** — a question that is, as a whole, one of `_META_SIGNALS` (`hi`, `hello`, `help`, `who are you`, ...; a trailing `?`, `!` or `.` is ignored) goes to Haiku at low effort before any scoring, and gets no retrieved code (`llm._is_meta`, #324). It used to be any short question *containing* one, so "fix this bug" (`this` holds `hi`) went to Haiku.
+**0. Greetings** — a question that is, as a whole, one of `_META_SIGNALS` (`hi`, `hello`, `help`, `who are you`, ...; a trailing `?`, `!` or `.` is ignored), or nothing but pleasantries (`_PLEASANTRIES`: "thanks, that's all for now", #374), goes to Haiku at low effort before any scoring, and gets no retrieved code (`llm._is_meta`, #324). It used to be any short question *containing* one, so "fix this bug" (`this` holds `hi`) went to Haiku.
 
 **1. Lexical signals** — whole-word matching over three module-level dicts (`llm._word_signals`). Each entry lists the word forms it stands for (`fix` is `fix|fixes|fixed|fixing`, `implement` is `implement\w*`) and scores once per question. A part of a word does not count: `address` is not `add`, `prefix` is not `fix`, `builder` is not `build`, `listener` is not `list` (#263). The edit verbs in `_EDIT_VERB_RE` add one more Logic match.
 
@@ -80,7 +80,7 @@ partition "1. Query Routing" {
   else (low/greeting)
     :effort = low\nmodel = Haiku\nmax_tokens = 2,048;
   endif
-  :Set retrieval budget:\nlow=1.5K, med=3K, high=6K, max=9K tokens;
+  :Set retrieval budget:\nlow=1.5K, med=3K, high=6K, max=6K tokens;
 }
 
 partition "2. Chunk Retrieval (hybrid, default)" {
@@ -90,7 +90,7 @@ partition "2. Chunk Retrieval (hybrid, default)" {
   else (dense pass running)
     :Static scores alone;
   endif
-  if (Any model's best score >= its\nHYBRID_MIN_SCORE (0.22 / 0.21)?) then (no)
+  if (Any model's best score >= its\nHYBRID_MIN_SCORE (0.22 / 0.23),\ntest files' chunks left out?) then (no)
     :Send no context\n(off-topic question);
     stop
   else (yes)

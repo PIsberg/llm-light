@@ -132,6 +132,65 @@ def test_chat_without_attachments_excludes_nothing(turn):
     assert not turn.call_args.kwargs.get("exclude_files")
 
 
+@pytest.mark.parametrize("message", [
+    "thanks", "Thank you!", "thanks, that's all for now", "great, thanks a lot!", "hello there",
+    "good morning", "ok, bye", "Hey!"])
+def test_a_message_of_pleasantries_only_is_meta(message):
+    # "thanks, that's all for now" got 657 tokens of code (#374).
+    assert llm._is_meta(message)
+
+
+@pytest.mark.parametrize("message", [
+    "thanks, now fix the login bug", "hi, what does main do", "ok", "great", "yes",
+    "where is the goodbye message printed?", "thanks but why?", "good", "there"])
+def test_a_message_that_asks_or_answers_something_is_not(message):
+    assert not llm._is_meta(message)
+
+
+def test_no_benchmark_question_about_the_code_counts_as_meta():
+    from pathlib import Path
+    fixtures = Path(__file__).resolve().parents[1] / "fixtures"
+    for name in ("repo_questions", "repo_questions_heldout", "doc_questions", "doc_questions_heldout"):
+        for q in json.loads((fixtures / f"{name}.json").read_text(encoding="utf-8"))["questions"]:
+            if q["kind"] != "unrelated":
+                assert not llm._is_meta(q["question"]), q["question"]
+
+
+@pytest.fixture
+def review(turn, monkeypatch):
+    """A /review turn through the functions the prompt calls; returns the request sent."""
+    from llm_light import main
+    from llm_light.providers import claude
+    sent = []
+    monkeypatch.setattr(claude, "_make_streaming_api_call",
+                        lambda **kw: sent.append(kw) or ("answer", _usage(), False))
+    monkeypatch.setattr(main, "chat", llm.chat)
+    monkeypatch.setattr(main, "_index_ready_for_query", lambda: True)
+    monkeypatch.setattr(main.session, "save", lambda: None)
+    main._review_turn("Review the changes against HEAD attached below.", "Diff against HEAD:\n+x = 1", False)
+    return sent[0]
+
+
+def test_a_review_retrieves_nothing(turn, review):
+    # Its question is fixed, so retrieval returned the same chunks whatever the diff (#340).
+    assert not turn.called
+    assert "+x = 1" in json.dumps(review["messages"][-1]["content"])
+
+
+def test_why_names_the_review(turn, review):
+    from llm_light.retrieval import explain_last_retrieval
+    assert "Retrieval skipped: /review sends the diff" in explain_last_retrieval()
+
+
+def test_a_typed_question_still_retrieves(turn, monkeypatch):
+    from llm_light import main
+    monkeypatch.setattr(main, "chat", llm.chat)
+    monkeypatch.setattr(main, "_index_ready_for_query", lambda: True)
+    monkeypatch.setattr(main.session, "save", lambda: None)
+    main._ask("review the retry loop in src/A.py")
+    assert turn.called
+
+
 @pytest.mark.parametrize("greeting", ["hi", "Hello!", "help", "compact", "who are you?"])
 def test_a_greeting_retrieves_nothing(turn, greeting):
     llm.chat(greeting)

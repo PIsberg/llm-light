@@ -157,6 +157,12 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+# How many doc excerpts a question brings, the closest ones, with a provider that cannot
+# open files (Gemini, Codex); the instruction files and the root README always go. 0 sends
+# every excerpt with every question. 8 halves the skeleton on this repository and keeps the
+# answering doc for 23 of 25 doc questions (benchmark_doc_excerpts.py), but answers were not
+# compared live yet, so it is off (#180). LLM_LIGHT_DOC_EXCERPTS.
+DOC_EXCERPTS            = _env_int("DOC_EXCERPTS", 0)
 # Warms the heartbeat sends after the last turn before it stops, so a
 # forgotten terminal stops spending (#319). A warm reads the prefix and the
 # turn it saves would write it for an hour: 20x a read on Haiku, 40x on Sonnet
@@ -212,14 +218,22 @@ DENSE_EMBED_MODEL  = "all-mpnet-base-v2"
 HYBRID_FAST_WEIGHT = 0.5
 # Below these, the best chunk is no closer to the query than it is to "hi" or
 # "what's the weather in Paris": retrieve nothing. Per model, since cosine
-# scales differ (unrelated best: static 0.21, MiniLM 0.24, mpnet 0.19).
-HYBRID_MIN_SCORE = {FAST_EMBED_MODEL: 0.22, DENSE_EMBED_MODEL: 0.21, "all-MiniLM-L6-v2": 0.25}
+# scales differ. Checked against the chunks that may be sent (retrieval._sendable_chunks):
+# there the off-topic questions measured reach mpnet 0.226, one at 0.275 apart, and the
+# on-topic ones below the static floor start at 0.264 (#315).
+HYBRID_MIN_SCORE = {FAST_EMBED_MODEL: 0.22, DENSE_EMBED_MODEL: 0.23, "all-MiniLM-L6-v2": 0.25}
 # Keep chunks whose fused z-score is within this of the top chunk's.
 HYBRID_SCORE_GAP = 1.5
-# Per-effort retrieval token budgets (scaled from TARGET_RETRIEVED_TOKENS)
-_RETRIEVAL_BUDGET = {"low": 1_500, "medium": 3_000, "high": 6_000, "max": 9_000}
+# Per-effort retrieval token budgets (scaled from TARGET_RETRIEVED_TOKENS). Max is no
+# larger than high: 9,000 sent more tokens and found no further answer file (#345).
+_RETRIEVAL_BUDGET = {"low": 1_500, "medium": 3_000, "high": 6_000, "max": 6_000}
 MAX_HISTORY_TURNS       = 6       # compress+cap when stored turns exceed this
 SUMMARIZE_BATCH         = 3       # how many old turns to collapse into a summary at once
+# ... or when the stored turns hold more tokens than this and the next turn pays for them
+# in full anyway (llm._oversized_batch, #365). 0 leaves only the turn cap.
+# LLM_LIGHT_MAX_HISTORY_TOKENS.
+MAX_HISTORY_TOKENS      = _env_int("MAX_HISTORY_TOKENS", 6_000)
+HISTORY_CACHE_SECS      = 300     # the history's cache entry has the API's default 5 minutes
 
 # LLMLingua-2 prompt compression (optional; falls back silently if not installed).
 # See docs/llmlingua_plan.md. ON by default — opt out with LLM_LIGHT_LLMLINGUA=0.

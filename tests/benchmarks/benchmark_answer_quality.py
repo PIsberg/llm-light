@@ -26,6 +26,8 @@ Experiments (each pairs a variant x with a variant y on the same question):
              excerpt (y). Its worst case, through the real agent path (issue #142).
   docs-no-tools  The same with tools off, which is all Gemini and Codex ever have.
   docs-code  x against y on the Sonnet-routed code questions, with tools on.
+  docs-ranked  Tools off: the RANKED_DOCS excerpts closest to the question (x)
+             against every excerpt (y), on both doc question sets (issue #180).
   toptier   No judge: one question each on Fable 5.1 and Opus 5.5 through the
              real agent path in plan mode (tools on, read-only), twice, to see the
              model answer, use its tools, and read the cache on the second call.
@@ -81,7 +83,9 @@ from llm_light.providers.base import transcript  # noqa: E402
 REPO_FIXTURE = ROOT / "tests" / "fixtures" / "repo_questions.json"
 DEFAULT_OUT = ROOT / ".llm_light_cache" / "bench" / "answer_quality.jsonl"
 DOC_FIXTURE = ROOT / "tests" / "fixtures" / "doc_questions.json"
-EXPERIMENTS = ("models", "budget", "tools", "toolset", "docs", "docs-no-tools", "docs-code")
+DOC_HELDOUT_FIXTURE = ROOT / "tests" / "fixtures" / "doc_questions_heldout.json"
+EXPERIMENTS = ("models", "budget", "tools", "toolset", "docs", "docs-no-tools", "docs-code", "docs-ranked")
+RANKED_DOCS = 8   # the DOC_EXCERPTS docs-ranked tries
 JUDGE_MODEL = config.MODEL_OPUS
 REFERENCE_CHARS = 16_000
 TOPTIER_QUESTION = "Which function decides the model and effort level a question gets, and how?"
@@ -185,6 +189,10 @@ def pairs(experiment, questions, route):
             # The first arm pays the cold cache writes the second one reads.
             out.append({"experiment": experiment, "question": q, "x": arm,
                         "y": {**arm, "all_docs": True}, "first": "y" if len(out) % 2 else "x"})
+        elif experiment == "docs-ranked":
+            arm = _arm(config.MODEL_SONNET, effort, budgets[effort])
+            out.append({"experiment": experiment, "question": q, "x": {**arm, "ranked_docs": True},
+                        "y": {**arm, "all_docs": True}, "first": "y" if len(out) % 2 else "x"})
         elif experiment == "budget" and effort == "high":
             out.append({"experiment": experiment, "question": q,
                         "x": _arm(model, effort, budgets["medium"]),
@@ -220,7 +228,8 @@ class Retriever:
     def context(self, question, arm) -> tuple:
         i = self.index[question]
         (Ef, Qf), (Ed, Qd) = self.fast, self.dense
-        fused = retrieval.hybrid_scores(Ef @ Qf[i], Ed @ Qd[i])
+        fused = retrieval.hybrid_scores(Ef @ Qf[i], Ed @ Qd[i],
+                                        sendable=retrieval._sendable_chunks(self.ids, question))
         if fused is None:
             return "", []
         fused = retrieval._exclude_test_chunks(fused, self.ids, question)
@@ -315,16 +324,32 @@ def _all_docs_skeleton() -> str:
         skeleton_mod.build_skeleton()
 
 
+def _ranked_docs(question) -> tuple:
+    """(skeleton, excerpts text) as a provider with no tools gets them with
+    LLM_LIGHT_DOC_EXCERPTS=RANKED_DOCS (#180); the shipped build's state is put back."""
+    from llm_light import skeleton as skeleton_mod
+    real, limit = skeleton_mod._agent_can_open_docs, config.DOC_EXCERPTS
+    skeleton_mod._agent_can_open_docs, config.DOC_EXCERPTS = (lambda: False), RANKED_DOCS
+    try:
+        return skeleton_mod.build_skeleton(), llm._doc_excerpts_text(question)
+    finally:
+        skeleton_mod._agent_can_open_docs, config.DOC_EXCERPTS = real, limit
+        skeleton_mod.build_skeleton()
+
+
 def run_pair(pair, skeleton, retriever, judge_model, all_docs_skeleton=None) -> dict:
     q = pair["question"]
     sides = {}
     for side in ("y", "x") if pair.get("first") == "y" else ("x", "y"):
         arm = pair[side]
         ctx, hits = retriever.context(q["question"], arm)
+        base = all_docs_skeleton if arm.get("all_docs") else skeleton
+        if arm.get("ranked_docs"):
+            base, docs = _ranked_docs(q["question"])
+            ctx = f"{ctx}\n\n{docs}" if ctx else docs
         sides[side] = {**arm, "chunks": [c for c, _ in hits],
                        "context_tokens": retrieval._estimate_tokens(ctx),
-                       **answer(all_docs_skeleton if arm.get("all_docs") else skeleton, ctx,
-                                q["question"], arm["model"], arm["effort"],
+                       **answer(base, ctx, q["question"], arm["model"], arm["effort"],
                                 tools=arm.get("tools", False),
                                 all_cli_tools=arm.get("all_cli_tools", False))}
     outcome, verdicts = judge(q["question"], reference_for(q), sides["x"]["text"],
@@ -362,7 +387,8 @@ def summarize(rows) -> dict:
 _LABELS = {"models": ("Haiku", "Sonnet"), "budget": ("medium budget", "high budget"),
            "tools": ("tools off", "tools on"), "toolset": ("--tools list", "every tool"),
            "docs": ("root docs", "every excerpt"), "docs-no-tools": ("root docs", "every excerpt"),
-           "docs-code": ("root docs", "every excerpt")}
+           "docs-code": ("root docs", "every excerpt"),
+           "docs-ranked": ("closest docs", "every excerpt")}
 
 
 def report(rows) -> None:
@@ -442,13 +468,15 @@ def main(argv=None) -> int:
     repo = json.loads(REPO_FIXTURE.read_text(encoding="utf-8"))["questions"]
     doc = json.loads(DOC_FIXTURE.read_text(encoding="utf-8"))["questions"]
     route = _route_with_static_embedder()
-    retriever = Retriever(repo + doc, args.cache_dir)
+    heldout = json.loads(DOC_HELDOUT_FIXTURE.read_text(encoding="utf-8"))["questions"]
+    retriever = Retriever(repo + doc + heldout, args.cache_dir)
     wanted = EXPERIMENTS if args.experiment == "all" else (args.experiment,)
     all_docs = _all_docs_skeleton() if any(e.startswith("docs") for e in wanted) else None
     done = {_key(r) for r in load_rows(args.out)}
     args.out.parent.mkdir(parents=True, exist_ok=True)
     for experiment in wanted:
-        todo = pairs(experiment, doc if experiment in ("docs", "docs-no-tools") else repo, route)
+        asked = {"docs": doc, "docs-no-tools": doc, "docs-ranked": doc + heldout}.get(experiment, repo)
+        todo = pairs(experiment, asked, route)
         if args.limit:
             todo = todo[:args.limit]
         print(f"{experiment}: {len(todo)} pairs", flush=True)

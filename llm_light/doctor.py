@@ -184,12 +184,15 @@ def _system_prompt() -> str:
 def context_rows() -> list:
     """(what, estimated tokens) for what the next turn would send, before retrieval."""
     from llm_light.tools import all_tools
+    from llm_light.llm import plan_skeleton
+    skeleton, changes = plan_skeleton()
     with state.lock:
-        skeleton = state.skeleton_context or ""
         history = list(state.conversation_history)
         pending = list(state.pending_context)
     from llm_light import instructions
-    rows = [("System prompt", _tokens(_system_prompt())), ("Skeleton", _tokens(skeleton))]
+    rows = [("System prompt", _tokens(_system_prompt())), ("Skeleton", _tokens(skeleton or ""))]
+    if changes:
+        rows.append(("Project changes", _tokens(changes)))  # since that skeleton (#364)
     # Both go with every turn, after the system prompt (llm._build_system_blocks, #331).
     if instructions.text():
         rows.append(("Your instructions", _tokens(instructions.text())))

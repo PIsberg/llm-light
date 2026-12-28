@@ -36,9 +36,17 @@ What makes this safe:
 
 `skeleton.build_skeleton()` renders the compressed directory tree, then the `.md` files `skeleton._in_prompt()` lets in: `CLAUDE.md` and `AGENTS.md` in full, other docs compacted to about 1,200 characters when long and structured.
 
-Which docs depends on the provider. One whose agent can open files (Claude, the `AGENT` capability) gets only `CLAUDE.md` and `AGENTS.md` at any depth and the root `README`; the tree lists the rest, and the model opens what it needs. Most excerpts are little more than headings and every turn pays for them: on this repo the skeleton goes from 15,952 to 3,564 tokens. Gemini and Codex have no tool to open a file, so they keep every excerpt: without them they lost 7 of 10 doc questions. The measurements are in `docs/BENCHMARKS.md` section 2f (#142). Editing a doc that is left out does not change the prompt, so it costs no cache write.
+Which docs depends on the provider. One whose agent can open files (Claude, the `AGENT` capability) gets only `CLAUDE.md` and `AGENTS.md` at any depth and the root `README`; the tree lists the rest, and the model opens what it needs. Most excerpts are little more than headings and every turn pays for them: on this repo the skeleton goes from 15,952 to 3,564 tokens. Gemini and Codex have no tool to open a file, so they keep every excerpt: without them they lost 7 of 10 doc questions. With `LLM_LIGHT_DOC_EXCERPTS=<n>` they get the instruction files and the root `README` in the skeleton, and the n excerpts closest to the question with it (`skeleton.doc_excerpts()`: shared words, BM25, no model; #180). That is off by default until a live run has compared the answers. The excerpts then differ per question, so the provider's own prefix cache covers less of the prompt. The measurements are in `docs/BENCHMARKS.md` section 2f (#142). Editing a doc that is left out does not change the prompt, so it costs no cache write.
 
 In a git work tree only the `.md` files `git ls-files` lists go in (`skeleton._tracked_md()`, the index included, so a staged file counts); outside one, all of them. An untracked draft is left out because every turn reads the skeleton and every 1-hour cache write pays twice for it: on this repo two local drafts were 699 of 16,448 skeleton tokens. The tree still names the file, so the model can ask to read it. The file watcher applies the same rule (`_refresh_single_md`), and a file staged later comes in at the next full rebuild.
+
+### When the project changes during a conversation
+
+The skeleton comes before the messages in the prefix, so sending a new one writes its 1-hour entry again (2x input) and the whole history's (1.25x); on a subscription it is the resumed CLI session that is written again. So `chat()` keeps sending the skeleton the conversation started with (`state.frozen_skeleton`), and `llm.plan_skeleton()` puts what changed since in front of the question: files added and removed, and the changed lines of a doc the skeleton quotes (`skeleton.changes_since`). The history does not keep the note, so each turn carries all changes since that skeleton was written (#364).
+
+A turn takes the current skeleton instead when nothing is lost by it: the first turn, after `/clear`, an entry past its hour (`CACHE_LIFETIME_SECS` since the last turn or warm), a provider without the `CACHING` capability, or a note longer than a quarter of what the rewrite would write. `warm_cache()` warms the kept one, and `/context` shows both.
+
+The file watcher's rebuild goes into `state.skeleton_context`, `state.skeleton_parts` and `state._skeleton_tree`. None of them may be in `llm_light._SYNC_TARGETS`: the package's copy is older than the watcher's, and until #364 it was copied back before every turn, so a file added during a session never reached the model.
 
 ### Effort and model changes
 
@@ -47,7 +55,7 @@ In a git work tree only the `.md` files `git ls-files` lists go in (`skeleton._t
 
 ### Pricing (USD per 1M tokens)
 
-Every call is priced at the model that ran it (`MODEL_PRICES` in `config.py`, list prices checked 2026-10-24). The skeleton block uses the 1-hour cache TTL, so its writes cost the 1 h rate; in OAuth mode the cost the Claude CLI reports for the turn is used as is.
+Every call is priced at the model that ran it (`MODEL_PRICES` in `config.py`, list prices checked 2026-10-24). The skeleton block uses the 1-hour cache TTL in a session, so its writes cost the 1 h rate. A `-p` or one-shot run uses the 5-minute TTL instead (`_build_system_blocks(skeleton, ttl=None)`, #367): it is one turn, so its tool rounds and retries follow within seconds, and a cold run writes the skeleton at 1.25x input instead of 2x. The exception is a script that asks again every 5 to 60 minutes, which now writes the entry each time instead of reading it. `-c -p` continues a conversation and keeps the hour. In OAuth mode the cost the Claude CLI reports for the turn is used as is.
 
 | Model | Input | Cache write (5 m) | Cache write (1 h) | Cache read | Output |
 |-------|-------|-------------------|-------------------|------------|--------|

@@ -36,6 +36,7 @@ comparison, and this document now reflects that.
 | `benchmark_models.py` | Embedding models, hybrid fusion, and per-effort budgets on this repo | No | Free (models download on first run) |
 | `benchmark_router.py` | Effort tier and model the router picks for each question | No | Free (static model download on first run) |
 | `benchmark_session_cache.py` | Session cost of four routing policies under a prompt-cache model | No | Free (static model download on first run) |
+| `benchmark_doc_excerpts.py` | Which docs reach Gemini and Codex with a question, at several `DOC_EXCERPTS` limits (#180) | No | Free |
 | `benchmark_cache_warming.py` | What the startup warm and the idle heartbeat spend, run through the real `heartbeat()` and `warm_cache()` | No | Free |
 | `benchmark_answer_quality.py` | Answer quality of two variants on the same question, judged by Opus with swapped orders; Fable/Opus smoke | No (refuses with one); needs the Claude subscription | Subscription quota, about 150 CLI calls for `all` |
 | `benchmark_cli_session.py` | A whole subscription session through the real `chat()`: one resumed CLI session against the history re-sent each turn, judged by Opus | No (refuses with one); needs the Claude subscription | Subscription quota |
@@ -352,6 +353,7 @@ that answers the question reach the context the model is given?
 python tests/benchmarks/benchmark_models.py          # all configurations
 python tests/benchmarks/benchmark_models.py --sweep  # also sweep the gap and floors
 python tests/benchmarks/benchmark_models.py --budgets  # recall and tokens sent per effort budget
+python tests/benchmarks/benchmark_models.py --budget-sweep  # ... each effort at nine budgets (#345)
 python tests/benchmarks/benchmark_models.py --worktree   # working-tree boost, right file or unrelated file modified
 python tests/benchmarks/benchmark_models.py --sweep --fixture tests/fixtures/repo_questions_heldout.json  # held-out check
 python tests/benchmarks/benchmark_router.py            # effort and model per question
@@ -421,6 +423,46 @@ held-out set 1.0 sends a median of 2 files instead of 4 with the same 11 of 14,
 but it loses a tuning paraphrase (11 to 10 of 12), so the gap stays at 1.5.
 The per-model scores come from a scratch script over the benchmark's cached
 vectors, not from a flag of the benchmark.
+
+### Floors on the chunks that can be sent, and the max budget (2026-12-20, #315, #345)
+
+The floors were checked against every chunk, test files included, though a test
+file's chunk is dropped right after unless the question mentions tests. "hi" and
+"hello there" cleared the floor only on test chunks, and got unrelated code. With
+the floors checked against the chunks that can be sent, off-topic and on-topic
+scores separate further, and the mpnet floor can rise to 0.23. Commit e3f6e41
+(182 files, 4,169 chunks), static + all-mpnet-base-v2, medium budget:
+
+| Floors (static / mpnet), checked on | Tuning: right file | Tuning: off-topic got nothing | Held-out: right file | Held-out: off-topic got nothing | Off-topic tokens, mean (tuning / held-out) |
+|---|---|---|---|---|---|
+| 0.22 / 0.21, every chunk (before) | 31 of 37 | 3 of 6 | 12 of 14 | 10 of 12 | 309 / 90 |
+| 0.22 / 0.23, every chunk | 31 | 4 | 12 | 10 | 173 / 90 |
+| 0.22 / 0.21, sendable chunks | 31 | 5 | 12 | 10 | 136 / 90 |
+| **0.22 / 0.23, sendable chunks (now)** | 31 | 6 | 12 | 11 | 0 / 55 |
+
+The result is the same at any mpnet floor from 0.23 to 0.25. "thanks, that's all
+for now" clears it (mpnet 0.275), but in the app a message of pleasantries only
+never reaches retrieval (`llm._is_meta`, #374), so there all 18 off-topic questions
+get nothing. While the dense vectors are still being computed, the static model
+alone checks every chunk as before: limited, it lost 2 of the 37 tuning answers.
+"write a haiku about autumn leaves" is then the one off-topic question of the 18
+that gets code.
+
+`--budgets` now passes each effort's detail count to selection and counts the
+context as that effort renders it (#329 changed both). `--budget-sweep`, right file
+sent and mean tokens per on-topic question, with the new floors:
+
+| Budget | Tuning, low | Tuning, medium | Tuning, high and max | Held-out, low | Held-out, medium | Held-out, high and max |
+|---|---|---|---|---|---|---|
+| 1,500 | 29, 96 | 29, 598 | 29, 997 | 11, 94 | 11, 547 | 11, 844 |
+| 3,000 | 31, 124 | 31, 638 | 31, 1,132 | 12, 138 | 12, 610 | 12, 972 |
+| 4,500 | 33, 124 | 33, 646 | 33, 1,140 | 13, 138 | 13, 621 | 13, 984 |
+| 6,000 | 33, 124 | 33, 646 | 33, 1,140 | 13, 138 | 13, 621 | 13, 984 |
+| 9,000 | 33, 124 | 33, 646 | 33, 1,140 | 13, 138 | 13, 621 | 13, 1,282 |
+
+Max goes from 9,000 to 6,000: the same files, 298 tokens less per held-out
+question. No other budget can fall without losing answers. Neither set has a
+question that routes to max, and recall is of files, not of answer quality.
 
 ### Budget by rendered tokens (2026-11-21, #288)
 
@@ -649,6 +691,7 @@ Whether an effort change also invalidates the cached skeleton is model-specific 
 ```bash
 python tests/benchmarks/benchmark_session_cache.py
 python tests/benchmarks/benchmark_session_cache.py --gap 3 --output-scale 0.3 --effort-in-prefix
+python tests/benchmarks/benchmark_session_cache.py --history-limit   # MAX_HISTORY_TOKENS limits (#365)
 ```
 
 ### Results (2026-10-25)
@@ -726,6 +769,8 @@ Skeleton changes between the two questions, no idle time, before and after the w
 | routed, opens on Sonnet | 1 | $0.1364 | $0.1347 | -1% |
 | routed, opens on Opus | 1 | $0.2728 | $0.2695 | -1% |
 | routed, opens on Sonnet | 3 | $0.2711 | $0.1347 | -50% |
+| routed, opens on Opus | 3 | $0.5423 | $0.2695 | -50% |
+| pinned Opus | 3 | $0.5456 | $0.2728 | -50% |
 
 ### Results (2026-11-22): the idle cap (#319)
 
@@ -741,10 +786,24 @@ The heartbeat warmed every 55 minutes for as long as the session stayed open. It
 | pinned Opus (`--model opus`) | 60 h | no | 65 | 21 | $0.1312 | $0.0766 | -42% |
 
 Before the change the no-return cost grew by one read every 55 minutes without end; after it stops at 20 warms whatever the idle time. The 20-hour row is the price: a question shortly after the cap writes the entry again. The expiry rule (no warm after the machine slept past the hour) is not in this model, whose clock never jumps; `tests/unit/test_cache_warming.py` covers it. A cost model, not a live run.
-| routed, opens on Opus | 3 | $0.5423 | $0.2695 | -50% |
-| pinned Opus | 3 | $0.5456 | $0.2728 | -50% |
 
 A warm on a skeleton change is never cheaper than leaving the write to the next turn: warm then turn is one 1-hour write and a read, the turn alone is the write. Each further change before the turn was another full write, and a change that leaves the skeleton text as it was (an editor saving through a rename) was a read. The trade is the same as for the startup warm: the turn after a change waits for the prefill.
+
+### Results (2026-12-20): the conversation keeps its skeleton (#364)
+
+Since #364 a turn after a file change sends the skeleton the conversation started with and a note naming the change. The same script on the commit before (prefix 6,355 tokens) and after (6,396), session opening on Sonnet. `--history` adds a cached conversation behind the prefix, and `--turns` asks more questions; the note is priced as new input on every turn after the change:
+
+| Options | Before | After | Change |
+|---|---|---|---|
+| `--idle 0 --changes 1` | $0.0508 | $0.0263 | -48% |
+| `--idle 0 --changes 3` | $0.0508 | $0.0263 | -48% |
+| `--idle 0 --changes 1 --history 5000` | $0.0633 | $0.0268 | -58% |
+| `--idle 0 --changes 1 --history 5000 --turns 6` | $0.0679 | $0.0316 | -53% |
+| `--idle 0 --changes 1 --history 5000 --turns 20` | $0.0838 | $0.0486 | -42% |
+| `--idle 1 --changes 1` | $0.0515 | $0.0269 | -48% |
+| `--idle 8 --changes 1` | $0.0559 | $0.0314 | -44% |
+
+Opus gives the same percentages. The idle rows gain because the heartbeat used to write the new skeleton and now reads the old one. The before column is the cost of sending each new skeleton, which the code meant to do; in a live session a bug overwrote the watcher's update before the turn, so it neither paid this nor told the model about the file. A cost model, not a live run.
 
 ---
 
@@ -876,6 +935,18 @@ Live: it needs `claude auth login` (or `~/.llm_light_automation_token`) and spen
   | code, off (prototype only, 9 of 10: the last question hung and was stopped) | 2 | 3 | 4 | 9,531 / 29,450 | $0.0154 / $0.0167 | 8.9 / 8.5 |
 
   With a tool to open files the excerpts cost tokens and bought nothing: most are compacted to headings, and without them the model opens the file rather than answer from an outline. With no such tool they are the only route to the docs, and leaving them out loses doc answers. So Claude gets x, and Gemini and Codex keep y. Three limits. x ran first on every `docs` question, which pays cold writes against it; the other runs alternate, and the benchmark now does too. All of this went through the subscription's CLI path, so API-key mode, whose `read_file` is a different tool, is only modelled: `benchmark_session_cache.py` gives $0.6262 to $0.5084 per session (-19%) in fixture order, from a prefix of 17,080 to 4,692 tokens. And it is one repository, whose docs are unusually many; a repo with few docs saves less.
+- **Closest doc excerpts (#180), 2026-12-20, offline.** `LLM_LIGHT_DOC_EXCERPTS=<n>` sends Gemini and Codex the n excerpts closest to the question instead of all of them. `benchmark_doc_excerpts.py`, shipped skeleton and ranking, 33 docs: how often the doc that answers is sent, on the 10 questions of `doc_questions.json` and 15 new ones about other docs (`doc_questions_heldout.json`, written before any ranking was tried).
+
+  | Excerpts | Doc sent, 10 questions | Doc sent, 15 held-out | Skeleton and excerpts, tokens (held-out) |
+  |---|---|---|---|
+  | every one (default) | 10 | 15 | 17,684 |
+  | closest 4 | 9 | 12 | 7,030 |
+  | closest 6 | 9 | 13 | 7,745 |
+  | closest 8 | 9 | 14 | 8,515 |
+  | closest 10 | 9 | 14 | 9,308 |
+  | closest 12 | 9 | 14 | 10,124 |
+
+  Docs are ranked by the words they share with the question. A scratch script tried the embedding models on heading sections: at 8 docs the static one sent 8 and 12, all-mpnet-base-v2 9 and 14 after 126 s of embedding on a CPU. The held-out set helped choose between rankings, so it is not a clean test of the chosen one. An excerpt that is sent is the one sent today. Whether answers hold up without the others is not measured: `benchmark_answer_quality.py --experiment docs-ranked` compares 8 against every excerpt on the 25 questions, tools off, and spends subscription quota. The setting stays off until then.
 - Small samples: a difference of one pair is noise. Where a pair had no tools, a variant that would have read a file to recover is scored without that chance.
 
 ---

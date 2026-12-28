@@ -362,6 +362,27 @@ def _cap(text):
     return text[:_MAX_OUTPUT_CHARS] + "\n… (output truncated)"
 
 
+# Below this a pointer saves nothing: it is about as long as the text.
+_MIN_POINTER_CHARS = 400
+
+
+def _in_prompt(text, path=None):
+    """Whether the question this turn answers already holds `text`, line for line; with
+    `path`, inside that file's own <file> block (@path). Every later round sends a tool
+    result again, so repeating it would pay for the same text twice (#366). It compares the
+    text itself, so a file edited since, a cut attachment or a chunk that retrieval
+    stripped or compressed does not match, and comes in full."""
+    import llm_light.state as state
+    prompt = state.turn_prompt
+    if not prompt or len(text) < _MIN_POINTER_CHARS:
+        return False
+    if path is None:
+        return f"\n{text}\n" in prompt
+    from llm_light.llm import _FILE_BLOCK
+    return any(name == path and f"\n{text}\n" in f"\n{body}\n"
+               for name, body in _FILE_BLOCK.findall(prompt))
+
+
 def _read_file(root, tool_input):
     rel = _str_arg(tool_input, "path")
     start = _int_arg(tool_input, "start_line") or 1
@@ -377,7 +398,11 @@ def _read_file(root, tool_input):
         end = min(len(lines), start + _MAX_READ_LINES - 1)
     if start > len(lines):
         return f"{_shown(base, root, path)} has {len(lines)} lines"
-    body = "\n".join(f"{n}\t{lines[n - 1]}" for n in range(start, min(end, len(lines)) + 1))
+    last = min(end, len(lines))
+    if _in_prompt("\n".join(lines[start - 1:last]), path=_shown(base, root, path)):
+        return (f"Lines {start} to {last} of {_shown(base, root, path)} ({len(lines)} in all) are already in "
+                "this question, in its <file> block, and the file has not changed since. Use that text.")
+    body = "\n".join(f"{n}\t{lines[n - 1]}" for n in range(start, last + 1))
     more = f"\n… ({len(lines) - end} more lines; pass start_line={end + 1})" if end < len(lines) else ""
     return _cap(body + more)
 
@@ -426,13 +451,16 @@ def _fetch_chunk(tool_input):
         cid = found[0]
         text = texts[cid]
         body = text.split(callgraph._SEP, 1)[1] if callgraph._SEP in text else text
+        body = body.strip()
+        if "::" in cid and _in_prompt(f"    // {cid.rsplit('::', 1)[1]}\n{body}"):  # as retrieval renders it
+            body = "(already in this question, in full, under Detailed Code Context)"
         callees, callers = callgraph.related_chunks(cid, limit=8)
         links = []
         if callees:
             links.append("Calls: " + ", ".join(callees))
         if callers:
             links.append("Called by: " + ", ".join(callers))
-        parts.append("\n".join([f"## {cid}", body.strip()] + links))
+        parts.append("\n".join([f"## {cid}", body] + links))
     return _cap("\n\n".join(parts))
 
 

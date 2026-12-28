@@ -123,6 +123,30 @@ class TestHybridScores(unittest.TestCase):
         self.assertEqual(int(np.argmax(fused)), 0)
 
 
+    def test_a_chunk_that_cannot_be_sent_does_not_make_a_question_related(self):
+        # "hello there" cleared the floor on a test file's chunk, which retrieval then
+        # excluded, and the question got unrelated code instead (#315).
+        fast = np.array([0.10, 0.60])
+        dense = np.array([0.10, 0.60])
+        sendable = np.array([True, False])
+        self.assertIsNone(retrieval.hybrid_scores(fast, dense, sendable=sendable))
+        self.assertIsNotNone(retrieval.hybrid_scores(fast, dense))
+
+    def test_static_alone_still_counts_every_chunk(self):
+        # Without the dense scores the test files' chunks are what keeps 2 of 37 on-topic
+        # questions above the static floor (#315).
+        self.assertIsNotNone(retrieval.hybrid_scores(np.array([0.10, 0.60]), None,
+                                                     sendable=np.array([True, False])))
+
+    def test_the_dense_floor_stops_the_off_topic_scores_measured(self):
+        # Best sendable chunk: 0.226 for the weather in Paris, 0.256 for the weakest
+        # on-topic question (#315).
+        with patch.object(state, "EMBED_MODEL", config.DENSE_EMBED_MODEL):
+            low = np.array([0.10, 0.05])
+            self.assertIsNone(retrieval.hybrid_scores(low, np.array([0.226, 0.1])))
+            self.assertIsNotNone(retrieval.hybrid_scores(low, np.array([0.256, 0.1])))
+
+
 class TestHybridIndex(_HybridProject):
 
     def test_static_index_answers_before_the_dense_vectors_exist(self):
@@ -159,6 +183,23 @@ class TestHybridIndex(_HybridProject):
         print("\n  ▶ TestHybridIndex.test_unrelated_question_retrieves_nothing")
         indexer.index_files(quiet=True, dense="sync")
         self.assertEqual(self._files_retrieved("bake sourdough bread"), [])
+
+    def test_a_question_only_the_tests_match_retrieves_nothing(self):
+        Path("tests").mkdir()
+        Path("tests/test_oven.py").write_text("def bake(sourdough, bread):\n    return sourdough, bread\n", encoding="utf-8")
+        indexer.index_files(quiet=True, dense="sync")
+        self.assertTrue(any("test_oven" in cid for cid in state.chunk_store))
+        self.assertEqual(self._files_retrieved("bake sourdough bread"), [])
+        # Asked about the tests, the same chunk may be sent.
+        self.assertTrue(any("test_oven" in f for f in self._files_retrieved("test bake sourdough bread")))
+
+    def test_a_project_of_tests_only_still_gets_its_chunks(self):
+        for name in FILES:
+            Path(name).unlink()
+        Path("tests").mkdir()
+        Path("tests/oven.py").write_text("def bake(sourdough, bread):\n    return sourdough, bread\n", encoding="utf-8")
+        indexer.index_files(quiet=True, dense="sync")
+        self.assertTrue(self._files_retrieved("bake sourdough bread"))
 
     def test_cache_reuses_vectors_and_drops_only_a_changed_model(self):
         print("\n  ▶ TestHybridIndex.test_cache_reuses_vectors_and_drops_only_a_changed_model")

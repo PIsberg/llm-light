@@ -21,7 +21,7 @@ from llm_light.ui import (
 import llm_light.state as state
 from llm_light import mcp_servers, providers, proxy
 from llm_light.providers import base
-from llm_light.providers.base import NotLoggedIn, Provider, transcript
+from llm_light.providers.base import NotLoggedIn, Provider, _text_of, transcript
 from llm_light.providers.runner import kill_process_tree as _kill_process_tree
 from llm_light.providers.runner import new_session as _new_session
 from llm_light.retry import retry_with_backoff
@@ -939,12 +939,17 @@ def _api_tool_loop(create_kwargs):
     texts = []
     with ResponseView("Thinking") as view:  # one view, so rounds read as one reply
         state.turn_view = view  # a question mid-turn pauses it (ui.ask_mid_turn)
+        # What the tools need not repeat (#366). Each message ends in a line break, and
+        # the line breaks are as read_file gives them.
+        state.turn_prompt = "".join("\n" + "\n".join(_text_of(m.get("content")).splitlines()) + "\n"
+                                    for m in messages if m.get("role") == "user")
         try:
             # The caller reads it: a reply cut off at max_tokens may end inside
             # an edit block (#271).
             state.last_stop_reason = _run_tool_rounds(kwargs, messages, usage, texts, view)
         finally:
             state.turn_view = None
+            state.turn_prompt = ""
     return "\n\n".join(texts), usage, True
 
 
@@ -1157,8 +1162,9 @@ class ClaudeProvider(Provider):
         if AUTH_MODE == "OAUTH":
             return
         from llm_light import tools as _tools
+        from llm_light.llm import plan_skeleton, touch_skeleton
+        skeleton, _ = plan_skeleton()   # the entry the conversation's turns read (#364)
         with state.lock:
-            skeleton = state.skeleton_context
             # The cache is per model, so warm the one the next turn reads: the
             # --model or /model pin, else the session model ROUTE_ONCE set on
             # the first turn (or --continue restored).
@@ -1183,6 +1189,7 @@ class ClaudeProvider(Provider):
                 output_config={"effort": BASE_EFFORT},
                 extra_headers=_EXTENDED_CACHE_HEADERS,
             )
+            touch_skeleton()
             cost = calculate_cost(response.usage, model)
             _accumulate_usage(response.usage, model)
             with state.lock:

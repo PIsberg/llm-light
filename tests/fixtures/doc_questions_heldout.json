@@ -1,0 +1,20 @@
+{
+  "_comment": "Doc questions the choice of excerpts for Gemini and Codex was not tuned on (#180). None is about a doc doc_questions.json asks about. file is a doc whose excerpt must reach the model.",
+  "questions": [
+    {"question": "What changed in version 0.2.0?", "file": "CHANGELOG.md", "kind": "doc"},
+    {"question": "What are the steps to get the OpenSSF best practices badge?", "file": "CII_BADGE.md", "kind": "doc"},
+    {"question": "What open work and gotchas should someone taking over this project know about?", "file": "HANDOVER.md", "kind": "doc"},
+    {"question": "Where is there a map of what each file in this repository does?", "file": "HARNESS.md", "kind": "doc"},
+    {"question": "How does prompt compression work, and what happens if the package for it is not installed?", "file": "docs/architecture/compression.md", "kind": "doc"},
+    {"question": "How is the index updated when I save a file, and where is it kept on disk?", "file": "docs/architecture/indexing.md", "kind": "doc"},
+    {"question": "What happens step by step after I type a question?", "file": "docs/architecture/query-flow.md", "kind": "doc"},
+    {"question": "How does the effort level change how much code is retrieved?", "file": "docs/architecture/rag-pipeline.md", "kind": "doc"},
+    {"question": "Which external dependencies and authentication modes does the tool have?", "file": "docs/architecture/components.md", "kind": "doc"},
+    {"question": "Why was LLMLingua chosen, and where was it planned to be wired in?", "file": "docs/llmlingua_plan.md", "kind": "doc"},
+    {"question": "What are the phases of a test run, and how is pytest configured?", "file": "docs/test_strategy.md", "kind": "doc"},
+    {"question": "What was done to make startup faster, and which bottlenecks were found?", "file": "scripts/OPTIMIZATIONS_SUMMARY.md", "kind": "doc"},
+    {"question": "What user stories did support for Gemini and Codex have to meet?", "file": "specs/001-gemini-codex-providers/spec.md", "kind": "doc"},
+    {"question": "What did the manual verification of the Codex provider find?", "file": "specs/001-gemini-codex-providers/verification.md", "kind": "doc"},
+    {"question": "Is there an index of all the documentation pages?", "file": "docs/DOCS.md", "kind": "doc"}
+  ]
+}

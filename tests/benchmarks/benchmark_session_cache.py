@@ -35,6 +35,11 @@ which policy is cheaper and by roughly how much, not what a session costs.
 
     python tests/benchmarks/benchmark_session_cache.py
     python tests/benchmarks/benchmark_session_cache.py --gap 3 --output-scale 0.3 --effort-in-prefix
+    python tests/benchmarks/benchmark_session_cache.py --history-limit
+
+--history-limit compares MAX_HISTORY_TOKENS limits (#365) instead: it runs the real
+_maybe_compress_history() over sessions of 12 turns with a fake summary and a fake clock,
+and prices what the history costs as input, the summary calls included.
 
 Not collected by pytest. Run from the repo root.
 """
@@ -118,6 +123,63 @@ def simulate(routes, policy, prefix, gap, output_scale, effort_in_prefix):
     return total
 
 
+def history_input(limit, answer, gap, cached, model, turns=12):
+    """(tokens sent, dollars) the history adds over a session: replies of `answer` tokens,
+    `gap` minutes apart. Without a cache every turn sends it at the input price."""
+    from unittest.mock import patch
+    from llm_light.providers import claude
+    from llm_light.providers.base import CACHING
+    caps = claude.ClaudeProvider.capabilities
+    p, s = config.MODEL_PRICES[model], config.MODEL_PRICES[config.SUMMARY_MODEL]
+    clock, spent, sent, warm = [0.0], [0.0], 0, None    # warm: the text last cached
+
+    def summarize(messages):
+        spent[0] += (llm._history_tokens(messages) * s["input"] + 350 * s["output"]) / 1e6
+        return "s" * 4 * 350, None
+
+    saved = state.conversation_history, state.last_interaction, state.cli_session
+    try:
+        state.conversation_history, state.cli_session = [], None
+        with patch.object(config, "MAX_HISTORY_TOKENS", limit), \
+             patch.object(claude.ClaudeProvider, "capabilities", caps if cached else caps - {CACHING}), \
+             patch.object(llm, "AUTH_MODE", "API_KEY"), patch.object(llm.time, "time", lambda: clock[0]), \
+             patch.object(llm, "_summarize_turns", summarize), contextlib.redirect_stdout(io.StringIO()):
+            state.last_interaction = 0.0
+            for turn in range(turns):
+                clock[0] += gap * 60
+                llm._maybe_compress_history()
+                text = "".join(m["content"] for m in state.conversation_history)
+                tokens = len(text) // 4
+                sent += tokens
+                if not cached:
+                    spent[0] += tokens * p["input"] / 1e6
+                else:
+                    hit = len(warm) // 4 if warm and gap < 5 and text.startswith(warm) else 0
+                    spent[0] += (hit * p["read"] + (tokens - hit) * p["write"]) / 1e6
+                warm = text
+                state.last_interaction = clock[0]
+                state.conversation_history = state.conversation_history + [
+                    {"role": "user", "content": f"{turn:03d} " + "q" * 116},
+                    {"role": "assistant", "content": f"{turn:03d} " + "a" * (answer * 4 - 4)}]
+    finally:
+        state.conversation_history, state.last_interaction, state.cli_session = saved
+    return sent, spent[0]
+
+
+def report_history_limits():
+    limits = (0, 4_000, 6_000, 8_000, 12_000)
+    print("History input over 12 turns, against no limit (0). Tokens sent / dollars on Sonnet")
+    for label, cached, gap in (("no cache", False, 2), ("cached, 2 min apart", True, 2),
+                               ("cached, 10 min apart", True, 10)):
+        for answer in (400, 1_500, 3_000):
+            base = history_input(0, answer, gap, cached, config.MODEL_SONNET)
+            cells = []
+            for limit in limits[1:]:
+                tokens, cost = history_input(limit, answer, gap, cached, config.MODEL_SONNET)
+                cells.append(f"{limit:,}: {100 * (tokens / base[0] - 1):+.0f}% / {100 * (cost / base[1] - 1):+.0f}%")
+            print(f"  {label:21} replies of {answer:>5,}: {base[0]:>8,} tokens ${base[1]:.4f}   " + "   ".join(cells))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--gap", type=float, default=2.0, help="minutes between turns (default 2)")
@@ -125,7 +187,11 @@ def main():
     ap.add_argument("--effort-in-prefix", action="store_true",
                     help="an effort change also invalidates the cached skeleton")
     ap.add_argument("--shuffles", type=int, default=20, help="shuffled session orders (default 20)")
+    ap.add_argument("--history-limit", action="store_true",
+                    help="compare MAX_HISTORY_TOKENS limits instead of routing policies")
     args = ap.parse_args()
+    if args.history_limit:
+        return report_history_limits()
 
     prefix = prefix_tokens()
     routes = route_all()
