@@ -110,6 +110,17 @@ def _detect_device() -> tuple[str, str]:
     return "cpu", hint
 
 
+def _quiet_transformers() -> None:
+    """transformers 5 draws a "Loading weights" bar on every load; from a background load
+    it lands over the prompt. Call it once transformers is imported."""
+    try:
+        import transformers.utils.logging as _tf_logging
+        _tf_logging.set_verbosity_error()
+        _tf_logging.disable_progress_bar()
+    except Exception:
+        pass
+
+
 def _load_embedding_model(model_name: str, quiet: bool = False):
     """Load embedding model; heavy ML imports are deferred to here."""
     global SentenceTransformer
@@ -121,14 +132,7 @@ def _load_embedding_model(model_name: str, quiet: bool = False):
         # tokenizers, etc. (~1.5 GB, ~2-5s). Deferred here so startup is fast.
         from sentence_transformers import SentenceTransformer as _cls
         SentenceTransformer = _cls  # cache for next call
-        try:
-            import transformers.utils.logging as _tf_logging
-            _tf_logging.set_verbosity_error()
-            # transformers 5 draws a "Loading weights" bar on every load; from
-            # a background load it lands over the prompt.
-            _tf_logging.disable_progress_bar()
-        except Exception:
-            pass
+        _quiet_transformers()
         # Detect device only alongside the real model load. torch's first import
         # touches importlib.metadata (entry_points discovery); doing it here
         # ensures it never runs inside a test that has Path.read_text patched.

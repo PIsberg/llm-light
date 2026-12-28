@@ -100,7 +100,8 @@ def get_compressor():
                 **options,
             )
 
-        from llm_light.executor import _check_model_cached
+        from llm_light.executor import _check_model_cached, _quiet_transformers
+        _quiet_transformers()
         try:
             if _check_model_cached(config.LLMLINGUA_MODEL):
                 try:  # from the disk alone, as executor._load_embedding_model does

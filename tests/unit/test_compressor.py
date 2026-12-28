@@ -232,6 +232,26 @@ class TestLoaderReadsTheDiskFirst(unittest.TestCase):
         self.assertEqual((loaded, configs), ("model", [{"local_files_only": True}, {}]))
 
 
+class TestLoaderDrawsNoProgressBar(unittest.TestCase):
+    """transformers draws a "Loading weights" bar, and this load runs in the background,
+    so it landed over the prompt."""
+
+    def test_the_bar_is_off_before_the_model_loads(self):
+        _reset_singleton()
+        self.addCleanup(_reset_singleton)
+        order = []
+        fake_llmlingua, fake_logging = MagicMock(), MagicMock()
+        fake_llmlingua.PromptCompressor.side_effect = lambda **kw: order.append("load") or "model"
+        fake_logging.disable_progress_bar.side_effect = lambda: order.append("bar off")
+        utils = MagicMock(logging=fake_logging)
+        with patch.dict(sys.modules, {"llmlingua": fake_llmlingua, "transformers": MagicMock(utils=utils),
+                                      "transformers.utils": utils, "transformers.utils.logging": fake_logging}), \
+             patch("llm_light.compressor._device", return_value="cpu"), \
+             patch("llm_light.executor._check_model_cached", return_value=False):
+            compressor.get_compressor()
+        self.assertEqual(order, ["bar off", "load"])
+
+
 class TestMinTokensSetting(unittest.TestCase):
     """The skip threshold is configurable, like the other LLMLingua settings."""
 
