@@ -111,6 +111,61 @@ def test_resuming_an_unnamed_conversation_drops_the_name():
 
 # --- pruning and lookup -------------------------------------------------------------------
 
+def _stopped_clock(monkeypatch):
+    """Windows moves the clock Python 3.12 reads in steps of about 16 ms."""
+    from datetime import datetime
+
+    class Stopped(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 28, 20, 0, 0, 5)
+    monkeypatch.setattr(session, "datetime", Stopped)
+
+
+def test_conversations_archived_at_the_same_time_are_all_kept(monkeypatch):
+    # Both got the same file name, so the second took the place of the first.
+    _stopped_clock(monkeypatch)
+    for name in ("first", "second", "third"):
+        _save(name)
+        session.rename(name)
+        _new_conversation()
+    assert [e["name"] for e in session.conversations()] == ["third", "second", "first"]
+
+
+def test_a_named_conversation_that_cannot_be_opened_now_is_not_pruned(monkeypatch):
+    # Another program, a virus scanner say, can hold a file for a moment.
+    _save("the important one")
+    session.rename("keep-me")
+    _new_conversation()
+    [kept] = session.conversations()
+    real = Path.read_text
+
+    def read_text(self, *args, **kwargs):
+        if self == kept["path"]:
+            raise PermissionError(13, "in use")
+        return real(self, *args, **kwargs)
+    with monkeypatch.context() as m:
+        m.setattr(Path, "read_text", read_text)
+        for i in range(config.SESSION_KEEP + 3):
+            _save(f"conversation {i}")
+            _new_conversation()
+    assert "keep-me" in [e["name"] for e in session.conversations()]
+
+
+def test_clear_keeps_a_conversation_whose_file_cannot_be_moved(monkeypatch, capsys):
+    # On Windows a file another program has open cannot be moved. /clear left it in place,
+    # and the next turn wrote the new conversation over it.
+    _save("the important one")
+    session.rename("keep-me")
+
+    def replace(src, dst):
+        raise PermissionError(13, "in use")
+    with monkeypatch.context() as m:
+        m.setattr(session.os, "replace", replace)
+        _new_conversation()
+    _save("the next one")
+    assert [e["name"] for e in session.conversations()] == [None, "keep-me"]
+
 def test_a_named_conversation_is_never_pruned():
     _save("the important one")
     session.rename("keep-me")
