@@ -6,8 +6,8 @@ skinparam backgroundColor #FEFEFE
 start
 
 :GitHub Event push or PR;
-:GitHub Actions starts runner;
-:Set up Python 3.11;
+:GitHub Actions starts a Linux\nand a Windows runner;
+:Set up Python 3.12;
 :Install dependencies;
 
 note right
@@ -20,10 +20,9 @@ note right
 end note
 
 :Run pytest -q;
-:Execute 200+ tests;
 
 if (Tests Pass?) then (yes)
-  :Run benchmark.py;
+  :Linux only: run benchmark.py;
   :Generate token stats JSON;
   :Run check_regression.py tokens;
   

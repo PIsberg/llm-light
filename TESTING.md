@@ -29,7 +29,7 @@ The CI unit step runs two files first, `test_editor.py` and `test_config.py`, be
 
 `pytest.ini` sets `testpaths = tests` and excludes `tests/fixtures` and `tests/benchmarks`.
 
-CI runs the unit, integration and utilities suites, plus the two benchmark regression checks. The fuzz suite runs in its own workflow.
+CI runs the unit, integration and utilities suites on Linux and on Windows, plus the two benchmark regression checks on Linux. A test for one platform (`skipif` on `sys.platform` or `os.name`) runs in that platform's job only. The fuzz suite runs in its own workflow.
 
 ## Environment the suite sets
 

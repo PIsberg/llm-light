@@ -421,9 +421,9 @@ GitHub Actions runs the full test suite on every push and pull request.
 
 | Stage | Command | Purpose |
 |-------|---------|---------|
-| Setup | `actions/setup-python@v5` | Set up Python 3.12 |
+| Setup | `actions/setup-python` | Set up Python 3.12, on Linux and on Windows |
 | Install | `pip install ...` | Install all dependencies |
-| Unit Tests | `pytest -q` | Run 200+ unit/integration tests |
+| Unit Tests | `pytest -q` | Run the unit, integration and utilities tests |
 | Token Regression | `benchmark.py` + `check_regression.py` | Validate token costs |
 | Retrieval Regression | `benchmark_retrieval.py` + `check_regression.py` | Validate retrieval quality |
 
@@ -444,43 +444,7 @@ GitHub Actions runs the full test suite on every push and pull request.
 
 ### GitHub Actions Workflow
 
-```yaml
-# .github/workflows/test.yml
-name: Test Suite
-
-on:
-  push:
-    branches: ["main"]
-  pull_request:
-    branches: ["main"]
-
-jobs:
-  test:
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        python-version: ["3.12"]
-
-    steps:
-    - uses: actions/checkout@v4
-    - name: Set up Python
-      uses: actions/setup-python@v5
-      with:
-        python-version: ${{ matrix.python-version }}
-    - name: Install dependencies
-      run: |
-        pip install pytest sentence-transformers tree-sitter-* ...
-    - name: Run unit tests
-      run: python -m pytest -q
-    - name: Token regression check
-      run: |
-        python tests/benchmark.py --json > tests/baseline_token_stats_new.json
-        python tests/check_regression.py tokens tests/baseline_token_stats.json tests/baseline_token_stats_new.json
-    - name: Retrieval regression check
-      run: |
-        python tests/benchmark_retrieval.py --fixture tests/fixtures/retrieval_cases.json --output tests/baseline_retrieval_stats_new.json
-        python tests/check_regression.py retrieval tests/baseline_retrieval_stats.json tests/baseline_retrieval_stats_new.json
-```
+`.github/workflows/test.yml` runs the tests on Linux and on Windows, and the two regression checks on Linux. [WORKFLOW.md](WORKFLOW.md#testyml-test-suite) lists its steps.
 
 <details>
 <summary>View PlantUML Source</summary>
@@ -494,7 +458,7 @@ skinparam backgroundColor #FEFEFE
 start
 
 :GitHub Event push or PR;
-:GitHub Actions starts runner;
+:GitHub Actions starts a Linux\nand a Windows runner;
 :Set up Python 3.12;
 :Install dependencies;
 
@@ -508,10 +472,9 @@ note right
 end note
 
 :Run pytest -q;
-:Execute 200+ tests;
 
 if (Tests Pass?) then (yes)
-  :Run benchmark.py;
+  :Linux only: run benchmark.py;
   :Generate token stats JSON;
   :Run check_regression.py tokens;
   

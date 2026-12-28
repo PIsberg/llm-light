@@ -121,7 +121,7 @@ else No edits
 end
 deactivate Editor
 
-LLM -> LLM : Update conversation_history\n(strip code blocks)
+LLM -> LLM : Update conversation_history\n(strip edit blocks)
 LLM -> LLM : Update session_tokens & cost
 LLM -> LLM : Persist global_stats to HOME
 LLM --> Main : Response complete

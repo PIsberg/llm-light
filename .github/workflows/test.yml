@@ -61,3 +61,34 @@ jobs:
       run: |
         python tests/benchmarks/benchmark_retrieval.py --fixture tests/fixtures/retrieval_cases.json --output tests/baseline_retrieval_stats_new.json
         python tests/linting/check_regression.py retrieval tests/fixtures/baseline_retrieval_stats.json tests/baseline_retrieval_stats_new.json
+
+  # The code for Windows alone (the shell a command runs in, PowerShell rules, Esc in the
+  # console, taskkill, CRLF files) is dead code to the job above. The benchmarks are not
+  # repeated: their numbers do not depend on the platform.
+  test-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Python 3.12
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.12"
+
+    - name: Install dependencies
+      run: python -m pip install -r requirements.txt "pytest>=9.2.0" "pytest-timeout>=2.4.0" "mcp>=2.3.0"
+
+    # One command per step: PowerShell reports only the last command's exit code.
+    - name: Run editor tests
+      run: python -m pytest tests/unit/test_editor.py -q --timeout=60
+
+    - name: Run config tests
+      run: python -m pytest tests/unit/test_config.py -q --timeout=60
+
+    - name: Run the other unit tests
+      run: python -m pytest tests/unit/ --ignore=tests/unit/test_editor.py --ignore=tests/unit/test_config.py -q --timeout=120
+
+    - name: Run integration and utilities tests
+      run: python -m pytest tests/integration/ tests/utilities/ -q --timeout=120
