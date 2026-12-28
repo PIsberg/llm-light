@@ -99,6 +99,7 @@ Users install with `pipx install llm-light-cli` from PyPI (the distribution name
 - **`state.turn_count` counts turns.** Do not derive it from `conversation_history`, which compression shrinks.
 - **Chunk ids are `filepath::methodName`.** Watchdog paths go through `indexer._project_path()`, or a re-index duplicates the file's chunks.
 - **A proxy reaches model traffic only.** `proxy.py` never sets `os.environ`; the Anthropic client gets its own transport (`claude._new_client()`), and a CLI child gets the proxy through `proxy.child_env()`. Add a new CLI child's environment there too.
+- **A repository never chooses a program to run.** Start git through `git_manager._run_git()` (or `_GIT`), with `git_manager.DIFF` for a patch, so its config names no helper; keep `NoDefaultCurrentDirectoryInExePath` the first thing `llm_light/__init__.py` sets; edit targets go through `editor._safe_target()`, which refuses `.git`; load no model with `trust_remote_code` (`tests/unit/test_untrusted_repository.py`).
 - **Never load `index.pkl`.** The disk cache loads with `allow_pickle=False` because a cloned repo can ship a hostile pickle.
 - **In a `-p` run, only the answer reaches stdout.** `headless.run()` points stdout at stderr for the turn. A new way of showing a reply goes through `ResponseView`, which sends its text to `state.event_sink` when one is set.
 - **Settings are read from the home directory only.** `settings.py` must never read a file a cloned repo controls, and never accept `bypassPermissions`.

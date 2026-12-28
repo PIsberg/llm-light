@@ -818,7 +818,7 @@ def _commit_agent_edits(new_files, explanation, auto_apply=False):
     for f in files:
         try:
             diff_out = _sub.run(
-                ["git", "diff", "--", f],
+                [*git_manager._GIT, *git_manager.DIFF, "--", f],
                 capture_output=True, text=True,
                 encoding="utf-8", errors="replace",
                 stdin=_sub.DEVNULL,

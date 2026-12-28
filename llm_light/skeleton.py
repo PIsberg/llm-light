@@ -29,8 +29,8 @@ def _tracked_md():
     """
     import subprocess
     try:
-        out = subprocess.run(["git", "ls-files", "-z", "--", "*.md"], capture_output=True,
-                             timeout=10, check=False)
+        out = subprocess.run(["git", "-c", "core.fsmonitor=false", "ls-files", "-z", "--", "*.md"],
+                             capture_output=True, timeout=10, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
     if out.returncode != 0:

@@ -154,13 +154,13 @@ def _load_embedding_model(model_name: str, quiet: bool = False):
         # cached vectors were made with.
         try:
             with contextlib.redirect_stderr(io.StringIO()):
-                return _cls(model_name, trust_remote_code=True, device=state.device, local_files_only=True)
+                return _cls(model_name, device=state.device, local_files_only=True)
         except Exception:  # noqa: BLE001  a download that stopped half way: fetch the rest
             pass
 
     if quiet:
         with contextlib.redirect_stderr(io.StringIO()):
-            return _cls(model_name, trust_remote_code=True, device=state.device)
+            return _cls(model_name, device=state.device)
 
     # Show download progress for first-time model loads
     if _TQDM_AVAILABLE:
@@ -177,7 +177,7 @@ def _load_embedding_model(model_name: str, quiet: bool = False):
             bar_format="{desc}: {percentage:3.0f}% {bar}",
         ) as pbar:
             with contextlib.redirect_stderr(io.StringIO()):
-                model = _cls(model_name, trust_remote_code=True, device=state.device)
+                model = _cls(model_name, device=state.device)
             pbar.update(100)
 
         print(f"{_T_RAG} {_ANSI_GREEN}Downloaded{_ANSI_RESET} {model_name}\n")
@@ -185,7 +185,7 @@ def _load_embedding_model(model_name: str, quiet: bool = False):
         print(f"\n{_T_RAG} Downloading {_ANSI_BOLD}{model_name}{_ANSI_RESET} ({model_size_mb} MB)...")
         print(f"  (This may take a minute on first run...)")
         with contextlib.redirect_stderr(io.StringIO()):
-            model = _cls(model_name, trust_remote_code=True, device=state.device)
+            model = _cls(model_name, device=state.device)
         print(f"{_T_RAG} {_ANSI_GREEN}Downloaded{_ANSI_RESET} {model_name}\n")
 
     return model

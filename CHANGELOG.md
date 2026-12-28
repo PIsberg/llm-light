@@ -4,6 +4,13 @@ All notable changes to `llm-light` are listed here. Versions follow [Semantic Ve
 
 ## [Unreleased]
 
+### Security
+
+- **On Windows, a program in the project no longer runs in place of the real one.** Windows looks for a bare name in the current directory before `PATH`, so in a cloned repository with a `git.exe` in it, llm_light ran that file while indexing, before any question. 0.2.0 and earlier are affected; Linux and macOS are not, unless `.` is on `PATH`. Everything llm_light starts now uses `PATH` only, and `/copy` names `clip.exe` by its full path. **With `cmd.exe` (no Git Bash), a script in the project now needs its path:** `!.\build.bat`, and `--allow-command ".\gradlew.bat test"`.
+- **An edit cannot write into `.git`.** An edit block could name a path such as a git hook, and with `-y` or in bypass mode it was written without a question. Such a path is refused, by any name the file system takes for it.
+- **llm_light's git calls run no helper the repository's config names.** `core.fsmonitor`, `diff.external` and `textconv` name programs, and a repository handed over with its `.git` directory can set them. Hooks still run on a commit.
+- **Embedding models are loaded without `trust_remote_code`.** None of the models in use needs it.
+
 ### Added
 
 - **Gemini and Codex can get only the doc excerpts closest to a question (#180).** Neither can open a file, so both get an excerpt of every project doc with every question: on this repository the skeleton is 17,684 tokens, 12,300 of them excerpts. `LLM_LIGHT_DOC_EXCERPTS=8` keeps the instruction files and the root README in the skeleton and sends the 8 closest excerpts with the question, about 8,500 tokens in all. The doc that answers was among them for 23 of 25 doc questions. Off by default, since the answers were not compared in a live run.
