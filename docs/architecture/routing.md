@@ -137,7 +137,7 @@ partition "5. Response Processing" {
   else (no edits)
     :Display answer only;
   endif
-  :Strip code blocks from history\n(store "[Files edited: ...]" instead);
+  :Strip edit blocks from history\n(store "[Files edited: ...]" instead);
   :Update session tokens & cost;
 }
 

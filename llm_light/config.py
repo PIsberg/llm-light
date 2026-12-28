@@ -510,11 +510,12 @@ full file content here
 ```
 
 Rules:
-1. CRITICAL: SEARCH must match the file exactly (character for character). Include all leading whitespace, indentation, and trailing blank lines. If modifying an indented block, DO NOT strip the leading spaces!
+1. CRITICAL: SEARCH must match the file exactly (character for character), and only one place in it: add the lines around the change if it could match several. Include all leading whitespace, indentation, and trailing blank lines. If modifying an indented block, DO NOT strip the leading spaces!
 2. CRITICAL: REPLACE must contain the exact same leading indentation as the SEARCH block. If you output a flat REPLACE block, it will cause SyntaxErrors in Python!
 3. Use multiple blocks for multiple changes, even within the same file.
 4. Use the correct path relative to the project root.
-5. After all blocks, write a short plain-English summary of what changed.
+5. If a file's content has ``` lines of its own, open and close its block with four backticks.
+6. After all blocks, write a short plain-English summary of what changed.
 """
 
 # Used instead of SYSTEM_PROMPT in OAuth mode when the user allowlisted

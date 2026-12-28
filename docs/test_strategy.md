@@ -37,7 +37,7 @@ The test suite is organized into multiple directories, each serving a specific p
 | `test_llm_light.py` | Core functionality (6,600+ lines) |
 | `test_llm.py` | Query routing, API calls, history compression |
 | `test_retrieval.py` | RAG retrieval, deduplication, filtering |
-| `test_editor.py` | Edit parsing, SEARCH/REPLACE, apply edits |
+| `test_editor.py` | Edit parsing (where a block ends), SEARCH matching (whole lines, one place, indentation, comments), apply edits |
 | `test_indexer.py` | File indexing, chunking, caching |
 | `test_mocks.py` | MockManager for synthetic testing |
 

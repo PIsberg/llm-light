@@ -578,7 +578,7 @@ class TestSeveralBlocksOneFile(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 class TestSearchThatMatchesNothing(unittest.TestCase):
-    """A SEARCH must match exactly, or line by line up to indentation.
+    """A SEARCH must match exactly, or line by line up to indentation and comments.
 
     Anything looser guessed: it replaced a different function, or pasted the
     whole REPLACE over a shorter window. Now it fails, and the error names the
@@ -610,8 +610,10 @@ class TestSearchThatMatchesNothing(unittest.TestCase):
         self.assertIn("lines 1-2", msg)
         self.assertIn("def get_user(id):", msg)
 
-    def test_shorter_window_does_not_get_the_whole_replace(self):
-        print("\n  ▶ TestSearchThatMatchesNothing.test_shorter_window_does_not_get_the_whole_replace")
+    def test_comments_the_search_left_out_are_kept(self):
+        print("\n  ▶ TestSearchThatMatchesNothing.test_comments_the_search_left_out_are_kept")
+        # The whole REPLACE used to go over a window that held the comments, and
+        # then this was an error; now the change lands and the comments stay (#290).
         Path("calc.py").write_text(
             "def total(items):\n"
             "    # Skip refunded items: finance counts them separately (TICKET-812)\n"
@@ -622,11 +624,12 @@ class TestSearchThatMatchesNothing(unittest.TestCase):
                           "    return sum(i.price for i in kept)\n",
                 "replace": "def total(items):\n    kept = [i for i in items if not i.refunded]\n"
                            "    return sum(i.price * i.qty for i in kept)\n"}
-        with self.assertRaises(ValueError) as ctx:
-            _resolve_new_content(edit)
-        # The nearest text carries the comments the SEARCH left out, so the
-        # retry can copy it.
-        self.assertIn("TICKET-812", str(ctx.exception))
+        self.assertEqual(
+            _resolve_new_content(edit)[1].replace("\r\n", "\n"),
+            "def total(items):\n"
+            "    # Skip refunded items: finance counts them separately (TICKET-812)\n"
+            "    kept = [i for i in items if not i.refunded]\n"
+            "    return sum(i.price * i.qty for i in kept)  # cents, not dollars\n")
 
     def test_check_only_reports_it_for_the_retry(self):
         print("\n  ▶ TestSearchThatMatchesNothing.test_check_only_reports_it_for_the_retry")
@@ -698,6 +701,321 @@ class TestEditKeepsOtherBytes(unittest.TestCase):
         print("\n  ▶ TestEditKeepsOtherBytes.test_byte_that_is_not_utf8_survives")
         Path("a.py").write_bytes(b"# caf\xe9 owner\nx = 1\n")
         self.assertEqual(self._apply("a.py", "x = 1\n", "x = 2\n"), b"# caf\xe9 owner\nx = 2\n")
+
+
+# ---------------------------------------------------------------------------
+# parse_edit_blocks: where a block ends, and what it holds
+# ---------------------------------------------------------------------------
+
+F3, F4 = "```", "````"
+
+
+def _sr(path, search, replace, fence=F3, lang="python"):
+    return f"{fence}{lang}:{path}\n<<<<<<< SEARCH\n{search}=======\n{replace}>>>>>>> REPLACE\n{fence}\n"
+
+
+class TestBlockBoundaries(unittest.TestCase):
+    """A block used to end at the first triple backtick inside it, so an edit of
+    a README with a code example became a new file of a few bytes, and was
+    committed over the README."""
+
+    def test_search_replace_with_a_code_fence_inside(self):
+        print("\n  ▶ TestBlockBoundaries.test_search_replace_with_a_code_fence_inside")
+        search = f"# Install\n\n{F3}bash\npip install foo\n{F3}\n"
+        replace = f"# Install\n\n{F3}bash\npipx install foo\n{F3}\n"
+        edits = parse_edit_blocks("Here:\n" + _sr("README.md", search, replace, lang="markdown") + "\nDone.\n")
+        self.assertEqual(edits, [{"type": "edit", "path": "README.md",
+                                  "search": search, "replace": replace}])
+
+    def test_new_file_with_a_tagged_code_fence_inside(self):
+        print("\n  ▶ TestBlockBoundaries.test_new_file_with_a_tagged_code_fence_inside")
+        body = f"# Guide\n\n{F3}bash\nmake\n{F3}\n\nThen read on.\n"
+        edits = parse_edit_blocks(f"{F3}markdown:docs/guide.md\n{body}{F3}\n\nAdded a guide.\n")
+        self.assertEqual(edits, [{"type": "new", "path": "docs/guide.md", "content": body}])
+
+    def test_new_file_in_a_longer_fence_holds_any_code_block(self):
+        print("\n  ▶ TestBlockBoundaries.test_new_file_in_a_longer_fence_holds_any_code_block")
+        body = f"# Guide\n\n{F3}\nmake\n{F3}\n\nThen read on.\n"
+        edits = parse_edit_blocks(f"{F4}markdown:docs/guide.md\n{body}{F4}\n\nAdded a guide.\n")
+        self.assertEqual(edits, [{"type": "new", "path": "docs/guide.md", "content": body}])
+
+    def test_new_markdown_file_with_an_unclear_end_is_an_error(self):
+        print("\n  ▶ TestBlockBoundaries.test_new_markdown_file_with_an_unclear_end_is_an_error")
+        # The first bare fence may close the file or open a code block in it.
+        # Guessing the first cuts the file off; the retry can say which.
+        edits = parse_edit_blocks(f"{F3}markdown:docs/guide.md\n# Guide\n\n{F3}\nmake\n{F3}\n\nMore.\n{F3}\n")
+        self.assertEqual([e["type"] for e in edits], ["malformed"])
+        self.assertIn("four backticks", edits[0]["error"])
+
+    def test_indented_fences_in_a_docstring_do_not_end_a_python_file(self):
+        print("\n  ▶ TestBlockBoundaries.test_indented_fences_in_a_docstring_do_not_end_a_python_file")
+        body = f'def f():\n    """Call it:\n\n    {F3}\n    f()\n    {F3}\n    """\n    return 1\n'
+        edits = parse_edit_blocks(f"{F3}python:a.py\n{body}{F3}\n")
+        self.assertEqual(edits, [{"type": "new", "path": "a.py", "content": body}])
+
+    def test_a_quoted_edit_in_a_longer_fence_is_not_an_edit(self):
+        print("\n  ▶ TestBlockBoundaries.test_a_quoted_edit_in_a_longer_fence_is_not_an_edit")
+        self.assertEqual(parse_edit_blocks(f"The format:\n{F4}\n{_sr('a.py', 'x\n', 'y\n')}{F4}\n"), [])
+
+    def test_an_edit_after_a_code_example_is_found(self):
+        print("\n  ▶ TestBlockBoundaries.test_an_edit_after_a_code_example_is_found")
+        text = (f"{F3}markdown\n# T\n{F3}bash\nmake\n{F3}\n{F3}\n\n"
+                + _sr("a.py", "x = 1\n", "x = 2\n") + f"\n{F3}\nunclosed example\n")
+        self.assertEqual([e["path"] for e in parse_edit_blocks(text)], ["a.py"])
+
+    def test_divider_like_line_in_search(self):
+        print("\n  ▶ TestBlockBoundaries.test_divider_like_line_in_search")
+        search = "# ==========\n# Section\n# ==========\nx = 1\n"
+        replace = search.replace("x = 1", "x = 2")
+        edits = parse_edit_blocks(_sr("a.toml", search, replace, lang="toml"))
+        self.assertEqual((edits[0]["search"], edits[0]["replace"]), (search, replace))
+
+    def test_several_changes_in_one_fence(self):
+        print("\n  ▶ TestBlockBoundaries.test_several_changes_in_one_fence")
+        text = (f"{F3}python:a.py\n<<<<<<< SEARCH\nx = 1\n=======\nx = 2\n>>>>>>> REPLACE\n\n"
+                f"<<<<<<< SEARCH\ny = 1\n=======\ny = 2\n>>>>>>> REPLACE\n{F3}\n")
+        self.assertEqual([(e["search"], e["replace"]) for e in parse_edit_blocks(text)],
+                         [("x = 1\n", "x = 2\n"), ("y = 1\n", "y = 2\n")])
+
+    def test_block_inside_a_list_item_is_dedented(self):
+        print("\n  ▶ TestBlockBoundaries.test_block_inside_a_list_item_is_dedented")
+        text = "1. Change it:\n\n" + "".join(
+            "   " + line + "\n" for line in _sr("a.py", "def f():\n    return 1\n", "def f():\n    return 2\n").splitlines())
+        edits = parse_edit_blocks(text)
+        self.assertEqual((edits[0]["search"], edits[0]["replace"]),
+                         ("def f():\n    return 1\n", "def f():\n    return 2\n"))
+
+    def test_csharp_tag_is_an_edit(self):
+        print("\n  ▶ TestBlockBoundaries.test_csharp_tag_is_an_edit")
+        edits = parse_edit_blocks(f"{F3}c#:src/A.cs\nclass A {{}}\n{F3}\n")
+        self.assertEqual([e["path"] for e in edits], ["src/A.cs"])
+
+    def test_crlf_reply(self):
+        print("\n  ▶ TestBlockBoundaries.test_crlf_reply")
+        edits = parse_edit_blocks(_sr("a.py", "x = 1\n", "x = 2\n").replace("\n", "\r\n"))
+        self.assertEqual([(e["search"], e["replace"]) for e in edits], [("x = 1\n", "x = 2\n")])
+
+
+class TestMalformedBlocks(unittest.TestCase):
+    """A block with SEARCH/REPLACE markers that cannot be read is an error for the
+    retry. It used to count as the full content of a new file."""
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.orig = os.getcwd()
+        os.chdir(self.tmpdir)
+        Path("a.md").write_text("# Title\n\nText.\n", encoding="utf-8")
+
+    def tearDown(self):
+        os.chdir(self.orig)
+        import shutil
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def _errors(self, reply):
+        edits = parse_edit_blocks(reply)
+        self.assertEqual(len(edits), 1, edits)
+        return apply_edits(edits, check_only=True)
+
+    def test_no_replace_marker(self):
+        print("\n  ▶ TestMalformedBlocks.test_no_replace_marker")
+        errs = self._errors(f"{F3}markdown:a.md\n<<<<<<< SEARCH\nText.\n=======\nNew.\n{F3}\n")
+        self.assertEqual(len(errs), 1)
+        self.assertIn(">>>>>>> REPLACE", errs[0])
+
+    def test_no_divider(self):
+        print("\n  ▶ TestMalformedBlocks.test_no_divider")
+        errs = self._errors(f"{F3}markdown:a.md\n<<<<<<< SEARCH\nText.\n>>>>>>> REPLACE\n{F3}\n")
+        self.assertEqual(len(errs), 1)
+        self.assertIn("=======", errs[0])
+
+    def test_text_before_the_search_marker(self):
+        print("\n  ▶ TestMalformedBlocks.test_text_before_the_search_marker")
+        errs = self._errors(f"{F3}markdown:a.md\nThe text:\n<<<<<<< SEARCH\nText.\n=======\nNew.\n>>>>>>> REPLACE\n{F3}\n")
+        self.assertEqual(len(errs), 1)
+
+    def test_nothing_is_written_when_it_is_applied_anyway(self):
+        print("\n  ▶ TestMalformedBlocks.test_nothing_is_written_when_it_is_applied_anyway")
+        edits = parse_edit_blocks(f"{F3}markdown:a.md\n<<<<<<< SEARCH\nText.\n{F3}\n")
+        with patch("sys.stdout", io.StringIO()):
+            apply_edits(edits, auto_apply=True)
+        self.assertEqual(Path("a.md").read_text(encoding="utf-8"), "# Title\n\nText.\n")
+
+    def test_empty_block_does_not_empty_a_file(self):
+        print("\n  ▶ TestMalformedBlocks.test_empty_block_does_not_empty_a_file")
+        self.assertEqual(len(self._errors(f"{F3}markdown:a.md\n{F3}\n")), 1)
+        # A new empty file is a normal thing to ask for (__init__.py).
+        self.assertEqual(self._errors(f"{F3}python:pkg/__init__.py\n{F3}\n"), [])
+
+    def test_empty_search_creates_a_file_but_does_not_edit_one(self):
+        print("\n  ▶ TestMalformedBlocks.test_empty_search_creates_a_file_but_does_not_edit_one")
+        self.assertEqual(self._errors(_sr("new.py", "", "x = 1\n")), [])
+        self.assertEqual(len(self._errors(_sr("a.md", "", "x\n"))), 1)
+
+
+# ---------------------------------------------------------------------------
+# SEARCH matches whole lines, in one place
+# ---------------------------------------------------------------------------
+
+class TestWhereSearchMatches(unittest.TestCase):
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp()
+        self.orig = os.getcwd()
+        os.chdir(self.tmpdir)
+
+    def tearDown(self):
+        os.chdir(self.orig)
+        import shutil
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def _new(self, path, content, search, replace):
+        Path(path).write_bytes(content.encode("utf-8"))
+        return _resolve_new_content({"type": "edit", "path": path, "search": search, "replace": replace})[1]
+
+    def test_part_of_a_line_is_not_a_match(self):
+        print("\n  ▶ TestWhereSearchMatches.test_part_of_a_line_is_not_a_match")
+        # "timeout = 3" is in "timeout = 30", and "count = 0" in "account = 0".
+        for content, search, replace in (("timeout = 30\n", "timeout = 3\n", "timeout = 5\n"),
+                                         ("account = 0\n", "count = 0\n", "count = 1\n")):
+            with self.assertRaises(ValueError):
+                self._new("a.py", content, search, replace)
+
+    def test_the_whole_line_wins_over_part_of_an_earlier_one(self):
+        print("\n  ▶ TestWhereSearchMatches.test_the_whole_line_wins_over_part_of_an_earlier_one")
+        self.assertEqual(self._new("a.py", "timeout = 30\ntimeout = 3\n", "timeout = 3\n", "timeout = 5\n"),
+                         "timeout = 30\ntimeout = 5\n")
+
+    def test_two_places_is_an_error_naming_the_lines(self):
+        print("\n  ▶ TestWhereSearchMatches.test_two_places_is_an_error_naming_the_lines")
+        content = "def a():\n    return None\n\n\ndef b():\n    return None\n"
+        with self.assertRaises(ValueError) as ctx:
+            self._new("a.py", content, "    return None\n", "    return 1\n")
+        self.assertIn("lines 2, 6", str(ctx.exception))
+        self.assertEqual(self._new("a.py", content, "def b():\n    return None\n", "def b():\n    return 1\n"),
+                         "def a():\n    return None\n\n\ndef b():\n    return 1\n")
+
+    def test_exact_indentation_picks_one_of_two(self):
+        print("\n  ▶ TestWhereSearchMatches.test_exact_indentation_picks_one_of_two")
+        content = "if a:\n    x = 1\nx = 1\n"
+        self.assertEqual(self._new("a.py", content, "x = 1\n", "x = 2\n"), "if a:\n    x = 1\nx = 2\n")
+
+    def test_underline_of_seven_in_search(self):
+        print("\n  ▶ TestWhereSearchMatches.test_underline_of_seven_in_search")
+        # "Install" underlined in reStructuredText is the divider itself.
+        content = "Intro\n\nInstall\n=======\n\npip install foo\n"
+        Path("README.rst").write_bytes(content.encode())
+        search = "Install\n=======\n\npip install foo\n"
+        edits = parse_edit_blocks(_sr("README.rst", search, search.replace("pip ", "pipx "), lang="rst"))
+        self.assertEqual(_resolve_new_content(edits[0])[1], content.replace("pip ", "pipx "))
+
+    def test_deleting_lines(self):
+        print("\n  ▶ TestWhereSearchMatches.test_deleting_lines")
+        self.assertEqual(self._new("a.py", "a = 1\nb = 2\nc = 3\n", "b = 2\n", ""), "a = 1\nc = 3\n")
+
+    def test_no_newline_at_the_end_of_the_file(self):
+        print("\n  ▶ TestWhereSearchMatches.test_no_newline_at_the_end_of_the_file")
+        self.assertEqual(self._new("a.py", "a = 1\nb = 2", "b = 2\n", "b = 3\n"), "a = 1\nb = 3")
+
+    def test_mixed_line_endings_stay_on_the_other_lines(self):
+        print("\n  ▶ TestWhereSearchMatches.test_mixed_line_endings_stay_on_the_other_lines")
+        self.assertEqual(self._new("a.txt", "a\r\nb\nc\r\nd\r\n", "c\n", "x\n"), "a\r\nb\nx\r\nd\r\n")
+
+
+class TestIndentationIsTheFiles(unittest.TestCase):
+
+    setUp = TestWhereSearchMatches.setUp
+    tearDown = TestWhereSearchMatches.tearDown
+    _new = TestWhereSearchMatches._new
+
+    def test_tabs_stay_tabs(self):
+        print("\n  ▶ TestIndentationIsTheFiles.test_tabs_stay_tabs")
+        content = "func main() {\n\tif ok {\n\t\trun()\n\t}\n}\n"
+        new = self._new("m.go", content, "    if ok {\n        run()\n    }\n",
+                        "    if ok {\n        for i := range n {\n            run(i)\n        }\n    }\n")
+        self.assertEqual(new, "func main() {\n\tif ok {\n\t\tfor i := range n {\n\t\t\trun(i)\n\t\t}\n\t}\n}\n")
+
+    def test_makefile_recipe_keeps_its_tab(self):
+        print("\n  ▶ TestIndentationIsTheFiles.test_makefile_recipe_keeps_its_tab")
+        self.assertEqual(self._new("Makefile", "\nall:\n\techo hi\n", "all:\n    echo hi\n", "all:\n    echo hello\n"),
+                         "\nall:\n\techo hello\n")
+
+    def test_method_as_retrieval_shows_it(self):
+        print("\n  ▶ TestIndentationIsTheFiles.test_method_as_retrieval_shows_it")
+        # A retrieved method starts at "def", without the indentation in front,
+        # while its other lines keep theirs.
+        content = "class A:\n    def f(self):\n        a = 1\n        return a\n"
+        self.assertEqual(self._new("a.py", content, "def f(self):\n        a = 1\n",
+                                   "def f(self):\n        a = 1\n        b = 2\n"),
+                         "class A:\n    def f(self):\n        a = 1\n        b = 2\n        return a\n")
+
+    def test_wrapping_a_line_indents_it(self):
+        print("\n  ▶ TestIndentationIsTheFiles.test_wrapping_a_line_indents_it")
+        self.assertEqual(self._new("a.py", "def f():\n    go()\n", "go()\n", "if ready:\n    go()\n"),
+                         "def f():\n    if ready:\n        go()\n")
+
+
+# ---------------------------------------------------------------------------
+# SEARCH copied from retrieved code, which has no comments (#290)
+# ---------------------------------------------------------------------------
+
+class TestSearchWithoutTheComments(unittest.TestCase):
+    """Retrieval removes comments from the code it sends, so a SEARCH copied from
+    it differs from the file by exactly those. It matches, and the file keeps
+    its comments."""
+
+    setUp = TestWhereSearchMatches.setUp
+    tearDown = TestWhereSearchMatches.tearDown
+    _new = TestWhereSearchMatches._new
+
+    CALC = ("def total(items):\n"
+            "    # Skip refunded items: finance counts them separately (TICKET-812)\n"
+            "    kept = [i for i in items if not i.refunded]\n"
+            "    return sum(i.price for i in kept)  # cents, not dollars\n")
+
+    def _as_sent(self, text, ext=".py"):
+        from llm_light.parsing import _strip_comments
+        return _strip_comments(text, ext)
+
+    def test_comments_stay_where_they_were(self):
+        print("\n  ▶ TestSearchWithoutTheComments.test_comments_stay_where_they_were")
+        search = self._as_sent(self.CALC)
+        self.assertNotIn("TICKET", search)
+        self.assertEqual(self._new("calc.py", self.CALC, search, search.replace("i.price", "i.price * i.qty")),
+                         self.CALC.replace("i.price", "i.price * i.qty"))
+
+    def test_blank_line_left_by_a_comment_may_be_missing(self):
+        print("\n  ▶ TestSearchWithoutTheComments.test_blank_line_left_by_a_comment_may_be_missing")
+        search = "def total(items):\n    kept = [i for i in items if not i.refunded]\n"
+        self.assertEqual(self._new("calc.py", self.CALC, search, search + "    log(kept)\n"),
+                         self.CALC.replace("refunded]\n", "refunded]\n    log(kept)\n"))
+
+    def test_c_style_comments(self):
+        print("\n  ▶ TestSearchWithoutTheComments.test_c_style_comments")
+        content = ("class A {\n  // entry point\n  run(url) { /* sync */\n    const u = \"https://x\"; // default\n"
+                   "    return go(u);\n  }\n}\n")
+        search = self._as_sent(content, ".js").split("\n", 2)[2]
+        self.assertEqual(self._new("a.js", content, search, search.replace("go(u)", "go(u, url)")),
+                         content.replace("go(u)", "go(u, url)"))
+
+    def test_a_marker_inside_a_string_is_not_a_comment(self):
+        print("\n  ▶ TestSearchWithoutTheComments.test_a_marker_inside_a_string_is_not_a_comment")
+        with self.assertRaises(ValueError):
+            self._new("a.py", "url = 'a' '# not a comment'\n", "url = 'a'\n", "url = 'b'\n")
+
+    def test_code_that_differs_is_still_an_error(self):
+        print("\n  ▶ TestSearchWithoutTheComments.test_code_that_differs_is_still_an_error")
+        with self.assertRaises(ValueError):
+            self._new("calc.py", self.CALC, "def total(items):\n    return sum(i.price for i in items)\n",
+                      "def total(items):\n    return 0\n")
+
+    def test_removing_commented_code_asks_first(self):
+        print("\n  ▶ TestSearchWithoutTheComments.test_removing_commented_code_asks_first")
+        # The model has not seen the comment it would delete: the error shows it.
+        search = self._as_sent(self.CALC)
+        with self.assertRaises(ValueError) as ctx:
+            self._new("calc.py", self.CALC, search, "def total(items):\n    return 0\n")
+        self.assertIn("TICKET-812", str(ctx.exception))
+        self.assertIn("cents, not dollars", str(ctx.exception))
 
 
 # ---------------------------------------------------------------------------

@@ -1995,6 +1995,88 @@ class TestReplyCutOffAtMaxTokens(unittest.TestCase):
         self.assertIn("cut off", out.getvalue())
 
 
+    def test_only_complete_blocks_are_counted(self):
+        print("\n  ▶ TestReplyCutOffAtMaxTokens.test_only_complete_blocks_are_counted")
+        from llm_light.editor import parse_edit_blocks
+        fence = "```"
+        half = f"{fence}python:b.py\n<<<<<<< SEARCH\ny = 1\n=======\n"
+        whole = f"{fence}python:a.py\n<<<<<<< SEARCH\nx = 1\n=======\nx = 2\n>>>>>>> REPLACE\n{fence}\n"
+        for reply, said in ((whole + half, "its 1 complete edit block was not applied"),
+                            (half, "The reply was cut off at the output limit.")):
+            _state.last_stop_reason = "max_tokens"
+            out = io.StringIO()
+            with patch("sys.stdout", out):
+                self.assertEqual(_llm._drop_cut_off_edits(parse_edit_blocks(reply)), [])
+            self.assertIn(said, out.getvalue())
+
+
+class TestCorrectedEdits(unittest.TestCase):
+    """When one block of a reply fails its check, the model is asked again. It often
+    sends only the corrected block, and the ones that were fine were dropped."""
+
+    setUp = TestReplyCutOffAtMaxTokens.setUp
+    tearDown = TestReplyCutOffAtMaxTokens.tearDown
+
+    @staticmethod
+    def _block(path, search, replace):
+        return f"```python:{path}\n<<<<<<< SEARCH\n{search}\n=======\n{replace}\n>>>>>>> REPLACE\n```\n"
+
+    def _run(self, replies, one_shot=False):
+        from llm_light.providers.claude import ClaudeProvider
+        for name in "ab":
+            Path(f"{name}.py").write_bytes(f"{name} = 1\n".encode())
+        asked, left = [], iter(replies)
+
+        def complete(_self, request):
+            last = request["messages"][-1]["content"]
+            asked.append(last if isinstance(last, str) else last[-1]["text"])
+            _state.last_stop_reason = "end_turn"
+            return next(left), None, True
+
+        out = io.StringIO()
+        with patch.object(ClaudeProvider, "complete", complete), \
+             patch.object(ClaudeProvider, "turn_done"), \
+             patch.object(_llm, "_record_usage", return_value=False), \
+             patch("llm_light.session.save"), patch("sys.stdout", out), patch("sys.stderr", out):
+            turn = _llm._one_shot_turn if one_shot else _llm.chat
+            done = turn("change a and b", auto_apply=True, use_index=False)
+        return done, asked, out.getvalue(), Path("a.py").read_bytes(), Path("b.py").read_bytes()
+
+    def test_blocks_that_were_fine_are_kept(self):
+        print("\n  ▶ TestCorrectedEdits.test_blocks_that_were_fine_are_kept")
+        first = self._block("a.py", "a = 1", "a = 2") + self._block("b.py", "b = 7", "b = 2")
+        for one_shot in (False, True):
+            with self.subTest(one_shot=one_shot):
+                done, asked, _out, a, b = self._run([first, self._block("b.py", "b = 1", "b = 2")], one_shot)
+                self.assertTrue(done)
+                self.assertEqual((a, b), (b"a = 2\n", b"b = 2\n"))
+                self.assertIn("b.py", asked[1])
+                self.assertIn("a.py", asked[1])     # it is told what it need not repeat
+
+    def test_a_file_sent_again_replaces_the_kept_blocks(self):
+        print("\n  ▶ TestCorrectedEdits.test_a_file_sent_again_replaces_the_kept_blocks")
+        first = self._block("a.py", "a = 1", "a = 2") + self._block("b.py", "b = 7", "b = 2")
+        second = self._block("a.py", "a = 1", "a = 3") + self._block("b.py", "b = 1", "b = 2")
+        _done, _asked, _out, a, b = self._run([first, second])
+        self.assertEqual((a, b), (b"a = 3\n", b"b = 2\n"))
+
+    def test_no_corrected_block_applies_nothing_and_says_so(self):
+        print("\n  ▶ TestCorrectedEdits.test_no_corrected_block_applies_nothing_and_says_so")
+        first = self._block("a.py", "a = 1", "a = 2") + self._block("b.py", "b = 7", "b = 2")
+        _done, _asked, out, a, b = self._run([first, "I cannot see b.py."])
+        self.assertEqual((a, b), (b"a = 1\n", b"b = 1\n"))
+        self.assertIn("no edit was applied", out)
+
+    def test_giving_up_is_said(self):
+        print("\n  ▶ TestCorrectedEdits.test_giving_up_is_said")
+        bad = self._block("b.py", "b = 7", "b = 2")
+        done, asked, out, _a, b = self._run([bad, bad, bad])
+        self.assertFalse(done)
+        self.assertEqual((len(asked), b), (3, b"b = 1\n"))
+        self.assertIn("Gave up after 3 attempts", out)
+        self.assertNotIn("attempt 3/3", out)
+
+
 class TestParallelReadOnlyTools(unittest.TestCase):
     """Read-only calls in one round run at the same time; results keep their order,
     and a round with shell stays sequential (#196)."""

@@ -199,8 +199,8 @@ def chunk_file(filepath, source):
     return _chunk_with_treesitter(filepath, source, cfg["lang"], cfg["node_types"])
 
 
-def _strip_comments_by_parse(text, ext, strip_docstrings):
-    """Remove the comments tree-sitter finds in `text`, or None without a grammar.
+def _comment_spans(src, ext, strip_docstrings):
+    """The byte ranges of the comments tree-sitter finds in `src`, or None without a grammar.
 
     Regexes cut string literals: "#ff8800" and every "https://" URL lost their
     tail (#266). The parse knows a comment from a string, also in a fragment
@@ -212,7 +212,6 @@ def _strip_comments_by_parse(text, ext, strip_docstrings):
     if not cfg:
         return None
     try:
-        src = text.encode("utf-8")
         tree = TSParser(cfg["lang"]).parse(src)
     except Exception:
         return None
@@ -229,9 +228,32 @@ def _strip_comments_by_parse(text, ext, strip_docstrings):
             cuts.append((node.start_byte, node.end_byte))
             continue
         stack.extend(node.children)
-    for start, end in sorted(cuts, reverse=True):
+    return sorted(cuts)
+
+
+def _strip_comments_by_parse(text, ext, strip_docstrings):
+    """`text` without its comments, or None without a grammar."""
+    src = text.encode("utf-8", errors="surrogateescape")
+    cuts = _comment_spans(src, ext, strip_docstrings)
+    if cuts is None:
+        return None
+    for start, end in reversed(cuts):
         src = src[:start] + src[end:]
     return src.decode("utf-8", errors="replace")
+
+
+def comment_free_lines(text: str, ext: str):
+    """The lines of `text`, as many as it has, without what _strip_comments removes: what
+    the model saw of each line. None without a grammar for the language (editor.py matches
+    a SEARCH copied from retrieved code with this, #290)."""
+    from llm_light.config import STRIP_DOCSTRINGS
+    src = text.encode("utf-8", errors="surrogateescape")
+    cuts = _comment_spans(src, ext, STRIP_DOCSTRINGS)
+    if cuts is None:
+        return None
+    for start, end in reversed(cuts):
+        src = src[:start] + b"\n" * src.count(b"\n", start, end) + src[end:]
+    return src.decode("utf-8", errors="surrogateescape").split("\n")
 
 
 def _strip_comments(text: str, ext: str) -> str:
