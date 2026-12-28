@@ -14,13 +14,14 @@ import llm_light.state as state
 from llm_light.ui import _T_EDIT, _T_ERR, _T_SYS, _ANSI_GREEN, _ANSI_RED, _ANSI_RESET, _ANSI_DIM, _ANSI_BOLD
 
 
-def _run_git(*args: str, strip: bool = True) -> Tuple[str, int]:
+def _run_git(*args: str, strip: bool = True, stdin: Optional[str] = None) -> Tuple[str, int]:
     """
     Run a git command and return (stdout, returncode).
     
     Args:
         *args: Git subcommand and arguments.
         strip: strip the output; off for output whose leading space matters.
+        stdin: text for the command's input.
         
     Returns:
         Tuple of (command output, return code).
@@ -32,6 +33,7 @@ def _run_git(*args: str, strip: bool = True) -> Tuple[str, int]:
             text=True,
             encoding="utf-8",
             errors="replace",
+            **({} if stdin is None else {"input": stdin}),
         )
         out = result.stdout or ""
         return (out.strip() if strip else out), result.returncode
@@ -404,7 +406,7 @@ def take_back_since(seq: int) -> List[str]:
 
 def undo_last_commit() -> bool:
     """
-    Undo Claude's last edit: its commit (git reset --keep HEAD~1), and what it wrote
+    Undo Claude's last edit: its commit (reset_keep), and what it wrote
     without committing it.
 
     Returns:
@@ -448,10 +450,7 @@ def _undo_commit() -> bool:
         print(f"{_T_ERR} Failed to undo: {commit_hash} is the repository's first commit")
         return False
 
-    # --keep (not --hard) leaves the user's uncommitted work alone, and
-    # refuses outright if a file Claude changed has since been edited.
-    _, code = _run_git("reset", "--keep", "HEAD~1")
-    if code != 0:
+    if not reset_keep("HEAD~1"):
         print(f"{_T_ERR} Failed to undo: files in that commit have uncommitted edits")
         return False
     
@@ -481,10 +480,26 @@ def subjects_since(commit: str) -> Optional[List[str]]:
 
 
 def reset_keep(commit: str) -> bool:
-    """git reset --keep: refuses, and changes nothing, if a file it would
-    reset has uncommitted edits."""
+    """git reset --keep, not --hard: it leaves the user's uncommitted work alone, and
+    refuses, changing nothing, if a file it would reset has uncommitted edits. git clears
+    the index with it, so what the user had staged is staged again."""
+    listed, code = _run_git("diff", "--cached", "--name-only", "--no-renames", "-z", "HEAD", strip=False)
+    staged = {p for p in listed.split("\0") if p} if code == 0 else set()
+    tree = ""
+    if staged:
+        reset, _ = _run_git("diff", "--name-only", "--no-renames", "-z", commit, "HEAD", strip=False)
+        staged -= set(reset.split("\0"))  # a file both would change: the reset has it
+        tree, code = _run_git("write-tree")
+        if code != 0:
+            tree = ""  # an unfinished merge: there is no index to write
     _, code = _run_git("reset", "--keep", commit)
-    return code == 0
+    if code != 0:
+        return False
+    root = get_git_root()
+    if staged and tree and root is not None:
+        _run_git("-C", str(root), "--literal-pathspecs", "restore", "--staged", f"--source={tree}",
+                 "--pathspec-from-file=-", "--pathspec-file-nul", stdin="\0".join(sorted(staged)))
+    return True
 
 
 def get_commit_history(n: int = 5) -> List[str]:

@@ -277,6 +277,31 @@ class TestOnlyTheEditIsCommitted(_RepoCase):
         self.assertEqual(Path("a.py").read_bytes(), b"x = 1\n")
         self.assertEqual(Path("mine.py").read_bytes(), b"x = 'mine'\n")
         self.assertEqual(Path("new.py").read_bytes(), b"mine too\n")
+        self.assertEqual(self.git("diff", "--cached", "--name-only").split(), ["mine.py", "new.py"])
+
+    def test_undo_keeps_a_half_staged_file_half_staged(self):
+        # git reset --keep clears the index: the part chosen with git add -p was lost.
+        print("\n  ▶ TestOnlyTheEditIsCommitted.test_undo_keeps_a_half_staged_file_half_staged")
+        Path("mine.py").write_bytes(b"x = 'ready'\n")
+        self.git("add", "mine.py")
+        self.git("rm", "-q", "--cached", "sub/b.py")
+        Path("mine.py").write_bytes(b"x = 'ready'\nnot_ready = 1\n")
+        self._edit("a.py")
+        self.assertTrue(self._undo(), self.printed)
+        self.assertEqual(Path("a.py").read_bytes(), b"x = 1\n")
+        self.assertEqual(self.git("show", ":mine.py"), "x = 'ready'")
+        self.assertEqual(Path("mine.py").read_bytes(), b"x = 'ready'\nnot_ready = 1\n")
+        self.assertEqual(self.git("diff", "--cached", "--name-status").split(), ["M", "mine.py", "D", "sub/b.py"])
+
+    def test_a_refused_reset_leaves_the_index_alone(self):
+        print("\n  ▶ TestOnlyTheEditIsCommitted.test_a_refused_reset_leaves_the_index_alone")
+        self._edit("a.py")
+        Path("mine.py").write_bytes(b"x = 'mine'\n")
+        self.git("add", "mine.py")
+        Path("a.py").write_bytes(b"x = 3\n")
+        before = self.git("status", "--porcelain")
+        self.assertFalse(git_manager.reset_keep("HEAD~1"))
+        self.assertEqual(self.git("status", "--porcelain"), before)
 
     def test_a_file_with_the_users_changes_is_not_committed(self):
         print("\n  ▶ TestOnlyTheEditIsCommitted.test_a_file_with_the_users_changes_is_not_committed")
