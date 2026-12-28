@@ -947,6 +947,13 @@ def _api_tool_loop(create_kwargs):
             # The caller reads it: a reply cut off at max_tokens may end inside
             # an edit block (#271).
             state.last_stop_reason = _run_tool_rounds(kwargs, messages, usage, texts, view)
+        except BaseException:
+            # The caller never sees this usage, but the rounds were billed: /budget reads
+            # the session's spend.
+            if usage.input_tokens or usage.cache_read_input_tokens or usage.cache_creation_input_tokens:
+                from llm_light.llm import _record_usage
+                _record_usage(usage, create_kwargs.get("model"))
+            raise
         finally:
             state.turn_view = None
             state.turn_prompt = ""
@@ -969,6 +976,39 @@ def _already_sent(tool_use_id: str) -> str:
             "change files ran since: that result still applies, so it is not repeated here.")
 
 
+_LAST_ROUND = ("[That was the last round of tool calls for this question. Answer now with what you have, "
+               "and say what you could not check.]")
+
+
+def _with_note(output, note: str):
+    """A tool's output with a line for the model after it. In the result, not as a text block
+    after the results: that teaches the model to end its turn there, with nothing said."""
+    if isinstance(output, list):
+        return [*output, {"type": "text", "text": note}]
+    return f"{output}\n\n{note}"
+
+
+def _stream_round(kwargs, usage, view):
+    """One request of the tool loop. A failure that passes (an overload, a dropped
+    connection) repeats this request only: the rounds before it are in its messages. Not
+    once text of it is on screen, which a second try would write again."""
+    @retry_with_backoff
+    def request():
+        try:
+            return stream_chat_response(client, view=view, **kwargs)
+        except BaseException as e:
+            shown, billed = getattr(e, "partial", ("", {}))
+            usage.add(billed)
+            e.repeatable = not shown.strip()
+            raise
+    try:
+        return request()
+    except ValueError:
+        # Tool input the SDK could not parse (eager input streaming).
+        # Retry the request once; a second failure is a real error.
+        return request()
+
+
 def _run_tool_rounds(kwargs, messages, usage, texts, view):
     """Run the model and its tool calls; return the last stop_reason.
 
@@ -982,12 +1022,7 @@ def _run_tool_rounds(kwargs, messages, usage, texts, view):
     sent: dict = {}   # _call_key -> tool_use_id of the result that holds it
     for step in range(_API_TOOL_STEPS + 1):
         kwargs["messages"] = messages
-        try:
-            text, usage_dict = stream_chat_response(client, view=view, **kwargs)
-        except ValueError:
-            # Tool input the SDK could not parse (eager input streaming).
-            # Retry the request once; a second failure is a real error.
-            text, usage_dict = stream_chat_response(client, view=view, **kwargs)
+        text, usage_dict = _stream_round(kwargs, usage, view)
         message = usage_dict.get("message")
         usage.add(message.usage if message is not None else usage_dict)
         if text and text.strip():
@@ -1052,6 +1087,8 @@ def _run_tool_rounds(kwargs, messages, usage, texts, view):
             if is_error:
                 result["is_error"] = True
             results.append(result)
+        if results and step == _API_TOOL_STEPS - 1:
+            results[-1]["content"] = _with_note(results[-1]["content"], _LAST_ROUND)
         # One moving cache breakpoint on the newest results keeps the request
         # within the 4-breakpoint limit while each round reads the last one.
         for m in messages:

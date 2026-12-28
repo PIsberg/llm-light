@@ -138,7 +138,7 @@ def run_bang(command: str) -> str:
         return "Stopped. Its output will not be sent."
     with state.lock:
         state.pending_context.append(
-            f"I ran `{command}` in the project root. Its output:\n```\n{transcript}\n```")
+            f"I ran `{command}` in the project root. Its output:\n{fenced(transcript)}")
     return "The output goes with your next message."
 
 

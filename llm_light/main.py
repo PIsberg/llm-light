@@ -985,7 +985,7 @@ def _until_passed(command: str) -> bool | None:
         print(f"  {_T_ERR}  The --until command {reason}, so the loop stopped: {command}")
         return None
     with state.lock:
-        state.pending_context.append(f"The check `{command}` is still failing:\n```\n{transcript}\n```")
+        state.pending_context.append(f"The check `{command}` is still failing:\n{commands.fenced(transcript)}")
     return False
 
 

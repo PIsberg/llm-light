@@ -1,3 +1,4 @@
+import math
 import os
 import sys
 from pathlib import Path
@@ -157,6 +158,14 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _env_float(name: str, default: float) -> float:
+    try:
+        value = float(env_get(name, str(default)))
+    except ValueError:
+        return default
+    return value if math.isfinite(value) else default
+
+
 # How many doc excerpts a question brings, the closest ones, with a provider that cannot
 # open files (Gemini, Codex); the instruction files and the root README always go. 0 sends
 # every excerpt with every question. 8 halves the skeleton on this repository and keeps the
@@ -212,7 +221,7 @@ CLI_RESUME         = env_get("CLI_RESUME", "1") != "0"
 # right file for 25/25 identifier questions when it is the modified one (19/25
 # without), and loses nothing when an unrelated file is; 1.5 starts losing.
 # LLM_LIGHT_WORKTREE_BOOST=0 turns it off.
-WORKTREE_BOOST     = float(env_get("WORKTREE_BOOST", "1.0"))
+WORKTREE_BOOST     = _env_float("WORKTREE_BOOST", 1.0)
 FAST_EMBED_MODEL   = "sentence-transformers/static-retrieval-mrl-en-v1"
 DENSE_EMBED_MODEL  = "all-mpnet-base-v2"
 HYBRID_FAST_WEIGHT = 0.5
@@ -245,8 +254,8 @@ LLMLINGUA_MODEL        = env_get(
     "LLMLINGUA_MODEL",
     "microsoft/llmlingua-2-bert-base-multilingual-cased-meetingbank",
 )
-LLMLINGUA_TARGET_RATE  = float(env_get("LLMLINGUA_RATE", "0.5"))
-LLMLINGUA_MIN_TOKENS   = int(env_get("LLMLINGUA_MIN_TOKENS", "800"))  # below this, skip: overhead > savings
+LLMLINGUA_TARGET_RATE  = _env_float("LLMLINGUA_RATE", 0.5)
+LLMLINGUA_MIN_TOKENS   = _env_int("LLMLINGUA_MIN_TOKENS", 800)  # below this, skip: overhead > savings
 LLMLINGUA_FORCE_TOKENS = ["\n", "```", "::", "//"]
 
 # Comment stripping of retrieved context (see parsing._strip_comments).

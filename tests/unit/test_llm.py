@@ -1559,6 +1559,34 @@ class TestApiToolLoop(unittest.TestCase):
         _, calls, _ = self._run(looping)
         self.assertLessEqual(len(calls), llm._API_TOOL_STEPS + 1)
 
+    def test_the_last_round_is_told_to_answer(self):
+        # It asked for one more tool instead, the loop stopped, and a turn of nine paid
+        # requests ended without an answer.
+        print("\n  ▶ TestApiToolLoop.test_the_last_round_is_told_to_answer")
+        from llm_light import llm
+        rounds = [("", self._msg("tool_use", [self._tool_use(f"t{i}", "grep", {"pattern": f"x{i}"})]))
+                  for i in range(llm._API_TOOL_STEPS)]
+        (reply, _, _), calls, _ = self._run(rounds + [("It is in a.py.", self._msg("end_turn", [self._text("It is in a.py.")]))])
+        self.assertEqual(reply, "It is in a.py.")
+        sent = [call["messages"][-1]["content"] for call in calls[1:]]
+        told = ["Answer" in blocks[-1]["content"] for blocks in sent]
+        self.assertEqual(told, [False] * (llm._API_TOOL_STEPS - 1) + [True])
+        # In the result, not in a text block after it: that makes the model end its turn
+        # with nothing (docs: handling stop reasons, empty responses).
+        self.assertEqual({b["type"] for blocks in sent for b in blocks}, {"tool_result"})
+        self.assertIn("<grep output>", sent[-1][-1]["content"])
+
+    def test_the_last_round_note_follows_an_image(self):
+        print("\n  ▶ TestApiToolLoop.test_the_last_round_note_follows_an_image")
+        from llm_light import llm
+        image = [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AA=="}}]
+        rounds = [("", self._msg("tool_use", [self._tool_use(f"t{i}", "mcp__s__shot", {"n": i})]))
+                  for i in range(llm._API_TOOL_STEPS)]
+        done = ("ok", self._msg("end_turn", [self._text("ok")]))
+        _, calls, _ = self._run(rounds + [done], tool_impl=lambda *a, **k: (list(image), False))
+        content = calls[-1]["messages"][-1]["content"][-1]["content"]
+        self.assertEqual([b["type"] for b in content], ["image", "text"])
+
 
 class TestRouterDoesNotWaitForIndexing(unittest.TestCase):
     """The index build holds embedder_lock while it embeds every chunk (5 min
@@ -2008,6 +2036,56 @@ class TestReplyCutOffAtMaxTokens(unittest.TestCase):
             with patch("sys.stdout", out):
                 self.assertEqual(_llm._drop_cut_off_edits(parse_edit_blocks(reply)), [])
             self.assertIn(said, out.getvalue())
+
+
+class TestAReplyWithNothingInIt(unittest.TestCase):
+    """The tool rounds ran out, the model declined, or it just stopped. The turn went into
+    the history as an empty message, and the API answers 400 to a request that holds one:
+    every question after it failed until /clear."""
+
+    setUp = TestReplyCutOffAtMaxTokens.setUp
+    tearDown = TestReplyCutOffAtMaxTokens.tearDown
+
+    def _run(self, turn, reply="", stop="tool_use"):
+        from llm_light.providers.claude import ClaudeProvider
+        requests = []
+
+        def complete(_self, request):
+            requests.append(request)
+            _state.last_stop_reason = stop
+            return (reply if len(requests) == 1 else "an answer"), None, True
+
+        out = io.StringIO()
+        with patch.object(ClaudeProvider, "complete", complete), \
+             patch.object(ClaudeProvider, "turn_done"), \
+             patch.object(_llm, "_agent_oauth", return_value=False), \
+             patch.object(_llm, "_record_usage", return_value=False), \
+             patch("llm_light.session.save"), patch("sys.stdout", out), patch("sys.stderr", out):
+            done = turn("where is it?", auto_apply=False, use_index=False)
+            if turn is _llm.chat:
+                turn("and now?", auto_apply=False, use_index=False)
+        return done, requests, out.getvalue()
+
+    def test_the_next_question_can_still_be_sent(self):
+        print("\n  ▶ TestAReplyWithNothingInIt.test_the_next_question_can_still_be_sent")
+        for reply in ("", "  \n"):
+            _state.conversation_history[:] = []
+            _done, requests, _out = self._run(_llm.chat, reply)
+            for message in requests[1]["messages"]:
+                content = message["content"]
+                texts = [content] if isinstance(content, str) else [b["text"] for b in content if b.get("type") == "text"]
+                self.assertTrue(all(t.strip() for t in texts), message)
+
+    def test_it_is_said(self):
+        print("\n  ▶ TestAReplyWithNothingInIt.test_it_is_said")
+        for turn in (_llm.chat, _llm._one_shot_turn):
+            _done, _requests, out = self._run(turn)
+            self.assertIn("no answer", out.lower())
+
+    def test_a_script_sees_a_failure(self):
+        print("\n  ▶ TestAReplyWithNothingInIt.test_a_script_sees_a_failure")
+        done, _requests, _out = self._run(_llm._one_shot_turn)
+        self.assertFalse(done)
 
 
 class TestCorrectedEdits(unittest.TestCase):

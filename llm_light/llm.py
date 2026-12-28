@@ -719,6 +719,23 @@ def _drop_cut_off_edits(edits):
     return edits
 
 
+# Stands in the history for a reply without text. An empty message there makes the API
+# refuse every request that carries it, so each question after it failed until /clear.
+_NO_TEXT = "(no text in this reply)"
+
+
+def _no_answer(reply, edits, file=None) -> bool:
+    """Whether the turn ended with nothing, and a line that says so. A subscription's agent
+    may edit files without a word, and _drop_cut_off_edits reports a refusal."""
+    if reply.strip() or edits or _agent_oauth():
+        return False
+    stop = state.last_stop_reason
+    if stop != "refusal":
+        print(f"  {_T_ERR}  No answer: the model sent no text{f' (stop reason: {stop})' if stop else ''}. "
+              "Ask again, or a narrower question.", file=file)
+    return True
+
+
 class _Corrections:
     """The edit blocks of one turn across its attempts. A correction often holds only
     the block that failed, so the files whose blocks were fine are kept from the reply
@@ -1262,7 +1279,7 @@ def chat(query, auto_apply=False, use_index=True, context="", images=(), no_retr
                 clean_reply = strip_edit_blocks(reply).strip()
                 clean_reply = (clean_reply + f"\n[Files edited: {labels}]").strip()
             else:
-                clean_reply = reply
+                clean_reply = reply if reply.strip() else _NO_TEXT
             state.conversation_history.append({"role": "assistant", "content": clean_reply})
             from llm_light.commands import record_reply
             record_reply(reply)
@@ -1281,6 +1298,7 @@ def chat(query, auto_apply=False, use_index=True, context="", images=(), no_retr
                 print(f"\n{_ANSI_CYAN}{_ANSI_BOLD}{_SYM_RESP}{_ANSI_RESET} ", end="", flush=True)
                 _print_reply(explanation)
                 sys.stdout.flush()
+            _no_answer(reply, edits or planned)
             _report_plan(planned)
             if corrections.missing(planned, edits):
                 print(f"  {_T_ERR}  {corrections.missing(planned, edits)}")
@@ -1457,6 +1475,7 @@ def _one_shot_turn(prompt, auto_apply, use_index, context="", images=()):
                 print(f"\n{_ANSI_CYAN}{_ANSI_BOLD}{_SYM_RESP}{_ANSI_RESET} ", end="", flush=True)
                 print(explanation)
                 sys.stdout.flush()
+            unanswered = _no_answer(reply, edits or planned, file=sys.stderr)
             _report_plan(planned, file=sys.stderr)
             if corrections.missing(planned, edits):
                 print(f"  {_T_ERR}  {corrections.missing(planned, edits)}", file=sys.stderr)
@@ -1471,7 +1490,7 @@ def _one_shot_turn(prompt, auto_apply, use_index, context="", images=()):
             else:
                 print(f"  {_ANSI_DIM}{usage_unavailable(providers.active().name)}{_ANSI_RESET}",
                       file=sys.stderr)
-            return True
+            return not unanswered
 
         # A script must be able to tell: this used to exit 0 with no edit applied.
         raise SystemExit(f"{_T_ERR} Gave up after 3 attempts with syntax errors: " + "; ".join(lint_errs))

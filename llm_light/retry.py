@@ -17,6 +17,10 @@ INITIAL_BACKOFF_SECS = 2  # Start at 2 seconds
 MAX_BACKOFF_SECS = 60     # Cap at 60 seconds
 
 
+# An error inside a stream comes after its 200, so only its type tells what it is.
+_PASSING_ERRORS = frozenset({"overloaded_error", "api_error", "rate_limit_error", "timeout_error"})
+
+
 def _should_retry(error: Exception) -> bool:
     """
     Determine if an error is retriable.
@@ -25,6 +29,7 @@ def _should_retry(error: Exception) -> bool:
     - RateLimitError (429 Too Many Requests)
     - APIConnectionError (transient network issues)
     - Server errors (5xx)
+    - The same errors, and a dropped connection, inside a stream
     
     Non-retriable:
     - AuthenticationError (401)
@@ -38,6 +43,8 @@ def _should_retry(error: Exception) -> bool:
     Returns:
         True if the error should trigger a retry.
     """
+    if not getattr(error, "repeatable", True):  # set by a caller that must not start over
+        return False
     # Not imported means the error cannot be one of its types; importing
     # it here would cost seconds (llm builds the client lazily).
     anthropic = sys.modules.get("anthropic")
@@ -48,6 +55,13 @@ def _should_retry(error: Exception) -> bool:
         # Transient network issue
         return True
     
+    if getattr(error, "type", None) in _PASSING_ERRORS:
+        return True
+    # The SDK wraps the HTTP client's errors only until the response has begun. By name:
+    # the client is httpx or httpx2, depending on the SDK's version.
+    if any(c.__name__ == "TransportError" and c.__module__.startswith("httpx") for c in type(error).__mro__):
+        return True
+
     # Check for generic API errors with status codes
     if hasattr(error, 'status_code'):
         status = getattr(error, 'status_code', None)

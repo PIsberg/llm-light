@@ -256,6 +256,19 @@ def test_bang_command_runs_and_queues_output_for_the_next_message():
     assert commands.take_pending() == ""  # sent once
 
 
+def test_output_with_a_code_fence_in_it_stays_inside_its_own():
+    # `!cat README.md`: the first fence in the output closed ours, and the rest of the file
+    # read as the user's own words.
+    output = "Install:\n```bash\npip install x\n```\nThen run it."
+    with patch("llm_light.executor._run_command", return_value=output):
+        commands.run_bang("cat README.md")
+    assert f"````\n{output}\n````" in commands.take_pending()
+    from llm_light import main
+    with patch("llm_light.executor.run_command_status", return_value=(output, 1)):
+        assert main._until_passed("make check") is False
+    assert f"````\n{output}\n````" in commands.take_pending()
+
+
 def test_bang_without_a_command_is_usage():
     assert "Usage" in commands.run_bang("  ")
 

@@ -186,6 +186,145 @@ class TestApiToolLoopThroughSdk(unittest.TestCase):
                 self.assertNotIn("tool_choice", body, model)
 
 
+_OVERLOADED = {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}
+
+
+def _tool_turn(tool_id):
+    turn = json.loads(json.dumps(_TOOL_TURN))
+    turn[1]["content_block"]["id"] = tool_id
+    return turn
+
+
+class _ScriptedAPI(BaseHTTPRequestHandler):
+    """Answers each request with the next turn of `script`. ("cut", events) drops the
+    connection after the events, before the message is complete."""
+    script = []
+    requests = []
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        type(self).requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        turn = type(self).script.pop(0)
+        cut = isinstance(turn, tuple)
+        data = _sse(turn[1] if cut else turn)
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", str(len(data) + (1000 if cut else 0)))
+        self.end_headers()
+        self.wfile.write(data)
+        self.close_connection = True
+
+
+class TestAFailureInTheMiddleOfATurn(unittest.TestCase):
+    """An error after the stream has begun is not one the SDK retries. It ended the turn,
+    with every round of tool calls before it, and those rounds were missing from the cost."""
+
+    def setUp(self):
+        import llm_light.state as state
+        self.project = tempfile.mkdtemp(prefix="cl_project_")
+        Path(self.project, "pkg").mkdir()
+        Path(self.project, "pkg", "retry.py").write_text("def retry(fn):\n    return fn\n", encoding="utf-8")
+        self.cwd = os.getcwd()
+        os.chdir(self.project)
+        _ScriptedAPI.requests = []
+        self.server = HTTPServer(("127.0.0.1", 0), _ScriptedAPI)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.state = state
+        self.before = (dict(state.session_tokens), dict(state.session_costs), state.session_cost,
+                       dict(state.global_stats))
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        os.chdir(self.cwd)
+        shutil.rmtree(self.project, ignore_errors=True)
+        for live, saved in ((self.state.session_tokens, self.before[0]), (self.state.session_costs, self.before[1]),
+                            (self.state.global_stats, self.before[3])):
+            live.clear()
+            live.update(saved)
+        self.state.session_cost = self.before[2]
+
+    def _run(self, script, run_tool=None):
+        """(reply or the error, what was printed)"""
+        import io
+        import anthropic
+        import llm_light.config as config
+        from llm_light import tools
+
+        _ScriptedAPI.script = list(script)
+        stub = anthropic.Anthropic(api_key="sk-ant-stub", max_retries=0,
+                                   base_url=f"http://127.0.0.1:{self.server.server_port}")
+        out = io.StringIO()
+        with patch.object(config, "AUTH_MODE", "API_KEY"), \
+             patch.object(_claude_mod, "client", stub), \
+             patch.object(tools, "run_tool", side_effect=run_tool or tools.run_tool), \
+             patch("llm_light.retry.time.sleep"), patch("sys.stdout", out):
+            try:
+                result = _claude_mod._make_streaming_api_call(
+                    model="claude-sonnet-5-5", max_tokens=2000, system=[],
+                    messages=[{"role": "user", "content": [{"type": "text", "text": "Where is retry?"}]}])[0]
+            except BaseException as e:
+                result = e
+        return result, out.getvalue()
+
+    def _spent_input(self):
+        return self.state.session_tokens["input"] - self.before[0]["input"]
+
+    def test_an_overload_repeats_that_round_only(self):
+        reply, _ = self._run([_TOOL_TURN, [_start(300), _OVERLOADED], _ANSWER_TURN])
+        self.assertEqual(reply, "It is retry_with_backoff in pkg/retry.py.")
+        requests = _ScriptedAPI.requests
+        self.assertEqual(len(requests), 3)
+        self.assertEqual(requests[1], requests[2])  # the first round's result is still there
+
+    def test_a_dropped_connection_repeats_that_round_only(self):
+        reply, _ = self._run([_TOOL_TURN, ("cut", [_start(300)]), _ANSWER_TURN])
+        self.assertEqual(reply, "It is retry_with_backoff in pkg/retry.py.")
+        self.assertEqual(len(_ScriptedAPI.requests), 3)
+
+    def test_text_already_shown_is_not_written_twice(self):
+        half = _ANSWER_TURN[:3] + [_OVERLOADED]
+        error, shown = self._run([_TOOL_TURN, half, _ANSWER_TURN])
+        self.assertIsInstance(error, Exception)
+        self.assertEqual(len(_ScriptedAPI.requests), 2)
+        self.assertEqual(shown.count("It is retry_with_backoff"), 1)
+
+    def test_it_gives_up_in_the_end(self):
+        error, _ = self._run([_TOOL_TURN] + [[_start(300), _OVERLOADED]] * 9)
+        self.assertIsInstance(error, Exception)
+        self.assertEqual(len(_ScriptedAPI.requests), 4)  # the first round, then three tries
+
+    def test_the_rounds_before_a_failure_are_counted(self):
+        # /budget reads the session's spend, and a failing turn could be tried again and
+        # again without ever nearing the cap.
+        self._run([_TOOL_TURN, _ANSWER_TURN[:3] + [_OVERLOADED]])
+        self.assertEqual(self._spent_input(), 400)
+        self.assertGreater(self.state.session_cost, self.before[2])
+
+    def test_the_rounds_before_an_interrupt_are_counted(self):
+        def stop(name, tool_input, root=None):
+            raise KeyboardInterrupt
+        error, _ = self._run([_TOOL_TURN], run_tool=stop)
+        self.assertIsInstance(error, KeyboardInterrupt)
+        self.assertEqual(self._spent_input(), 100)
+
+    def test_a_retried_round_is_counted_too(self):
+        # 100 and 300, and the 300 of the round that broke; the caller records these.
+        import llm_light.config as config
+        usages = []
+        real = _claude_mod._TurnUsage
+
+        def keep():
+            usages.append(real())
+            return usages[-1]
+        with patch.object(_claude_mod, "_TurnUsage", side_effect=keep):
+            self._run([_TOOL_TURN, [_start(300), _OVERLOADED], _ANSWER_TURN])
+        self.assertEqual(usages[0].input_tokens, 700)
+        self.assertEqual(self._spent_input(), 0)
+
+
 _RETENTION_MESSAGE = "claude-fable-5-1 requires 30-day data retention."
 
 
