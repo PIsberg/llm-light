@@ -16,8 +16,9 @@ without asking, and a named conversation is never pruned (#210).
 import hashlib
 import json
 import os
+import shutil
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import llm_light.config as config
@@ -94,14 +95,44 @@ def _read(path: Path):
     return data if _valid(data) else None
 
 
-def _archive(current: Path) -> None:
+def _archive_path(current: Path) -> Path:
+    """Where the current conversation goes: named by the time, so the names sort by age.
+    The clock can stand still for 16 ms on Windows, so a time already used is moved on:
+    the file would otherwise take the place of the conversation that has it."""
+    when = datetime.now()
+    while True:
+        path = current.with_name(f"{current.stem}.saved-{when.strftime('%Y%m%d-%H%M%S-%f')}.json")
+        if not path.exists():
+            return path
+        when += timedelta(microseconds=1)
+
+
+def _is_unnamed(path: Path) -> bool:
+    """False too for a file that cannot be opened now, because another program holds it:
+    it may have a name, and what it is not known to be is not deleted."""
+    try:
+        path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    except ValueError:
+        pass  # damaged, so there is no name to go back to it by
+    return not (_read(path) or {}).get("name")
+
+
+def _archive(current: Path, copy: bool = False) -> None:
     """Move the current conversation aside and keep the newest SESSION_KEEP unnamed
-    ones. A named one is kept: its name is how the user means to come back to it."""
+    ones. A named one is kept: its name is how the user means to come back to it.
+    With `copy`, a file that cannot be moved is copied."""
     if not current.is_file():
         return
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    os.replace(current, current.with_name(f"{current.stem}.saved-{stamp}.json"))
-    unnamed = [p for p in _archives(current) if not (_read(p) or {}).get("name")]
+    path = _archive_path(current)
+    try:
+        os.replace(current, path)
+    except OSError:
+        if not copy:
+            raise
+        shutil.copy2(current, path)
+    unnamed = [p for p in _archives(current) if _is_unnamed(p)]
     for old in unnamed[config.SESSION_KEEP:]:
         try:
             old.unlink(missing_ok=True)
@@ -113,9 +144,10 @@ def clear() -> None:
     """Start a new conversation: the current one becomes an earlier one."""
     state.session_name = None
     try:
-        _archive(session_file())
-    except OSError:
-        pass
+        # Copied if it must be: the next turn writes over a file left in place.
+        _archive(session_file(), copy=True)
+    except OSError as e:
+        print(f"  Could not keep the conversation for /resume: {e}", file=sys.stderr)
 
 
 def _bad_name(name: str) -> str | None:

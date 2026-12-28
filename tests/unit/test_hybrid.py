@@ -179,6 +179,52 @@ class TestHybridIndex(_HybridProject):
         gate.set()
         self.assertTrue(state.dense_ready.wait(5))
 
+    def _dense_in_the_cache(self):
+        return sum("emb" in e for e in indexer._decode_index(config.CACHE_INDEX.read_bytes()).values())
+
+    def _many_files(self, n):
+        for i in range(n):
+            Path(f"m{i}.py").write_text(f"def f{i}():\n    return {i}\n", encoding="utf-8")
+
+    def test_quitting_keeps_the_dense_vectors_made_so_far(self):
+        # 380 s for 1,400 chunks: every session shorter than that threw its work away, and
+        # the next one started from nothing.
+        self._many_files(150)
+        dense = _BagOfWords(config.DENSE_EMBED_MODEL)
+        real_encode, batches = dense.encode, []
+
+        def encode(texts, **kw):
+            batches.append(len(texts))
+            if len(batches) == 2:
+                state.stop_event.set()  # the user quits during the second batch
+            return real_encode(texts, **kw)
+
+        dense.encode = encode
+        self.models[config.DENSE_EMBED_MODEL] = dense
+        self.addCleanup(state.stop_event.clear)
+        state.stop_event.clear()
+        indexer.index_files(quiet=True, dense="sync")
+        self.assertEqual(len(batches), 2)
+        self.assertFalse(state.dense_ready.is_set())
+        self.assertEqual(self._dense_in_the_cache(), sum(batches))
+
+    def test_the_dense_pass_saves_as_it_goes(self):
+        # Quitting ends the process without waiting for the batch in flight, so what the
+        # stop finds is not enough.
+        self._many_files(150)
+        dense = _BagOfWords(config.DENSE_EMBED_MODEL)
+        real_encode, seen = dense.encode, []
+
+        def encode(texts, **kw):
+            seen.append(self._dense_in_the_cache())
+            return real_encode(texts, **kw)
+
+        dense.encode = encode
+        self.models[config.DENSE_EMBED_MODEL] = dense
+        with patch.object(indexer, "DENSE_SAVE_SECS", 0):
+            indexer.index_files(quiet=True, dense="sync")
+        self.assertEqual(seen, [0, indexer._DENSE_BATCH, 2 * indexer._DENSE_BATCH])
+
     def test_unrelated_question_retrieves_nothing(self):
         print("\n  ▶ TestHybridIndex.test_unrelated_question_retrieves_nothing")
         indexer.index_files(quiet=True, dense="sync")
@@ -242,6 +288,33 @@ class TestHybridIndex(_HybridProject):
             gate.set()
             self.assertEqual(self._files_retrieved("login user password")[0], "auth.py")
 
+    def test_the_dense_model_is_loaded_once(self):
+        # A file saved while a warm start still loads it began a second load of 420 MB, and
+        # /clear loaded it again.
+        indexer.index_files(quiet=True, dense="sync")
+        state.chunk_store.clear()
+        state.fast_embedder = state.embedder = None
+        state.embedder_ready.clear()
+        gate, loads, loaded = threading.Event(), [], self._load
+
+        def slow_load(name, quiet=False):
+            if name == config.DENSE_EMBED_MODEL:
+                loads.append(name)
+                gate.wait(5)
+            return loaded(name, quiet)
+
+        with patch.object(indexer, "_load_embedding_model", side_effect=slow_load), \
+             patch("llm_light.executor._load_embedding_model", side_effect=slow_load), \
+             patch.object(indexer, "_start_applier"):
+            indexer.index_files(quiet=True, dense="background")
+            Path("billing.py").write_text("def refund_order(order_id):\n    return order_id\n", encoding="utf-8")
+            indexer._note_change("billing.py", False)
+            indexer.apply_changes()
+            threading.Timer(0.2, gate.set).start()
+            self.assertTrue(state.dense_ready.wait(5))
+            indexer.index_files(quiet=True, dense="sync")  # /clear
+        self.assertEqual(len(loads), 1)
+
     def test_first_query_after_a_warm_start_waits_for_the_dense_model(self):
         print("\n  ▶ TestHybridIndex.test_first_query_after_a_warm_start_waits_for_the_dense_model")
         # Live, the first query after a warm start used the static model
@@ -268,8 +341,10 @@ class TestHybridIndex(_HybridProject):
         print("\n  ▶ TestHybridIndex.test_saved_file_gets_both_vectors")
         indexer.index_files(quiet=True, dense="sync")
         Path("billing.py").write_text("def refund_order(order_id):\n    return order_id\n", encoding="utf-8")
-        with patch("llm_light.indexer.notify"):
-            indexer.reindex_file(os.path.join(".", "billing.py"))
+        with patch.object(indexer, "_start_applier"):
+            indexer._note_change("billing.py", False)
+            indexer.apply_changes()
+        self.assertTrue(state.dense_ready.wait(5))  # on a thread of its own
         ids = [cid for cid in state.chunk_store if cid.startswith("billing.py")]
         self.assertTrue(ids)
         self.assertTrue(all("emb" in state.chunk_store[c] and "emb_fast" in state.chunk_store[c] for c in ids))

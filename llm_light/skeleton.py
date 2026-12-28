@@ -448,9 +448,10 @@ def _assemble_skeleton() -> str:
     docs = "\n\n".join(v for p, v in state._skeleton_md_parts.items() if v and p not in by_question)
     return state._skeleton_tree + ("\n\n" + docs if docs else "")
 
-def _refresh_single_md(path_str: str) -> bool:
+def _refresh_single_md(path_str: str, tracked) -> bool:
+    """Read one .md file again. `tracked` is _tracked_md()'s answer, asked once for many."""
     p = Path(path_str)
-    if not p.exists() or not _in_prompt(p, _tracked_md()):
+    if not p.exists() or not _in_prompt(p, tracked):
         changed = path_str in state._skeleton_md_parts
         state._skeleton_md_hashes.pop(path_str, None)
         state._skeleton_md_parts.pop(path_str, None)

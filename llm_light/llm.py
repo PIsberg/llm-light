@@ -25,9 +25,10 @@ import llm_light.state as state
 from llm_light import providers, permissions
 from llm_light import esc_key
 from llm_light.providers.base import NotLoggedIn, AGENT, CACHING, EFFORT, SHELL, TOP_TIER, USD_BUDGET, USAGE
-from llm_light.skeleton import build_skeleton, _refresh_tree_only, _assemble_skeleton, _refresh_single_md, changes_since, doc_excerpts
+from llm_light.skeleton import build_skeleton, _refresh_tree_only, _assemble_skeleton, _refresh_single_md, _tracked_md, changes_since, doc_excerpts
 from llm_light.indexer import index_files
 from llm_light.retrieval import retrieve, record_retrieval
+from llm_light.edit_blocks import strip_edit_blocks
 from llm_light.editor import parse_edit_blocks, apply_edits
 from llm_light.retry import retry_with_backoff
 from llm_light.compressor import compress_context
@@ -680,7 +681,7 @@ def _git_modified_snapshot():
     from llm_light import git_manager
     if not git_manager.is_git_repo():
         return {}
-    return {path: _snapshot_of(path) for path in git_manager.get_modified_files()}
+    return {path: _snapshot_of(path) for path in git_manager.get_modified_files(rename_sources=True)}
 
 
 def _snapshot_of(path):
@@ -702,6 +703,8 @@ def _drop_cut_off_edits(edits):
     is worse than none. A refusal gets a line too.
     """
     stop = state.last_stop_reason
+    if stop == "max_tokens":  # the block the cut fell in is not one of the complete ones
+        edits = [e for e in edits if e["type"] != "malformed"]
     if stop == "refusal":
         print(f"  {_T_ERR}  The model declined to answer (stop reason: refusal).")
     if stop != "max_tokens":
@@ -714,6 +717,55 @@ def _drop_cut_off_edits(edits):
         return []
     print(f"  {_ANSI_DIM}The reply was cut off at the output limit.{_ANSI_RESET}")
     return edits
+
+
+# Stands in the history for a reply without text. An empty message there makes the API
+# refuse every request that carries it, so each question after it failed until /clear.
+_NO_TEXT = "(no text in this reply)"
+
+
+def _no_answer(reply, edits, file=None) -> bool:
+    """Whether the turn ended with nothing, and a line that says so. A subscription's agent
+    may edit files without a word, and _drop_cut_off_edits reports a refusal."""
+    if reply.strip() or edits or _agent_oauth():
+        return False
+    stop = state.last_stop_reason
+    if stop != "refusal":
+        print(f"  {_T_ERR}  No answer: the model sent no text{f' (stop reason: {stop})' if stop else ''}. "
+              "Ask again, or a narrower question.", file=file)
+    return True
+
+
+class _Corrections:
+    """The edit blocks of one turn across its attempts. A correction often holds only
+    the block that failed, so the files whose blocks were fine are kept from the reply
+    before it; a file sent again replaces what was kept of it."""
+
+    def __init__(self):
+        self.kept, self.asked = [], False
+
+    def merged(self, edits):
+        if not edits:
+            return edits
+        again = {e["path"] for e in edits}
+        return [e for e in self.kept if e["path"] not in again] + edits
+
+    def request(self, errors, edits) -> str:
+        """The message that asks for a correction, and what to keep until it comes."""
+        failed = {getattr(err, "path", None) for err in errors}
+        self.kept = [] if None in failed else [e for e in edits if e["path"] not in failed]
+        self.asked = True
+        message = "[Error] No edit was applied yet. The code you provided failed with the following errors:\n" \
+                  + "\n".join(errors) + "\nPlease provide corrected SEARCH/REPLACE blocks, all of them for "
+        if not self.kept:
+            return message + "each file."
+        fine = ", ".join(dict.fromkeys(e["path"] for e in self.kept))
+        return message + f"each file you send. The blocks for {fine} were fine and are kept: leave them out."
+
+    def missing(self, planned, edits) -> str:
+        """What to tell the user when a requested correction holds no edit."""
+        return "" if edits or planned or not self.asked else \
+            "The reply has no corrected edit block; no edit was applied."
 
 
 def _agent_edits_since(pre):
@@ -729,10 +781,10 @@ def _handle_agent_edits(pre, explanation, auto_apply=False):
     """After an OAUTH turn: commit what the agent made dirty, and show, without
     committing, what it changed in files that already held the user's own
     uncommitted work. Committing those would mix the two, and /undo would
-    then take the user's work back too."""
+    then take the user's work back too; it takes back only the agent's part."""
+    from llm_light import git_manager
     new, changed, before = _agent_edits_since(pre)
-    if new:
-        _commit_agent_edits(new, explanation, auto_apply=auto_apply)
+    committed = bool(new) and _commit_agent_edits(new, explanation, auto_apply=auto_apply)
     if changed:
         from llm_light.ui import show_diff
         print()
@@ -742,18 +794,22 @@ def _handle_agent_edits(pre, explanation, auto_apply=False):
                 show_diff(path, now.decode("utf-8", "replace"),
                           old_content=old.decode("utf-8", "replace"))
             print(f"  {_T_EDIT}  {path}  {_ANSI_DIM}(edited by the agent, not committed: "
-                  f"it also holds your uncommitted changes){_ANSI_RESET}")
+                  f"it also holds your uncommitted changes; /undo takes only the edit back){_ANSI_RESET}")
+        git_manager.remember_uncommitted(
+            {path: (before[path], git_manager.file_bytes(path)) for path in changed
+             if isinstance(before[path], bytes)}, committed is True)
 
 
 def _commit_agent_edits(new_files, explanation, auto_apply=False):
     """Commit edits the OAUTH CLI agent made directly (outside our
     SEARCH/REPLACE pipeline). Shows a git diff per file first; if stdin is
-    interactive and auto_apply is False, asks before committing.
+    interactive and auto_apply is False, asks before committing. Returns
+    whether a commit was made.
     """
     from llm_light import git_manager
     files = sorted(new_files)
     if not files:
-        return
+        return False
 
     print()
     # Render the diff straight from git so we don't have to track old content
@@ -798,9 +854,9 @@ def _commit_agent_edits(new_files, explanation, auto_apply=False):
 
     if not commit:
         print(f"  {_T_EDIT}  Kept in working tree; not committed.\n")
-        return
+        return False
 
-    git_manager.auto_commit(files, explanation)
+    return git_manager.auto_commit(files, explanation)
 
 
 
@@ -896,10 +952,15 @@ def full_refresh(quiet=False):
 def refresh_skeleton_only():
     _apply_skeleton(_refresh_tree_only())
 
-def refresh_md_file(path_str: str):
-    if _refresh_single_md(path_str):
+def refresh_md_files(paths: list) -> None:
+    if not paths:
+        return
+    tracked = _tracked_md()
+    changed = [p for p in paths if _refresh_single_md(p, tracked)]
+    if changed:
         _apply_skeleton(_assemble_skeleton())
-        notify(f"{path_str} changed; your next question carries it")
+        what = changed[0] if len(changed) == 1 else f"{len(changed)} Markdown files"
+        notify(f"{what} changed; your next question carries {'it' if len(changed) == 1 else 'them'}")
 
 
 _CLARIFY_PHRASES = frozenset({
@@ -1155,8 +1216,6 @@ def chat(query, auto_apply=False, use_index=True, context="", images=(), no_retr
             "text": f"Retrieved Codebase Context:\n{retrieved_ctx}\n\n",
             "cache_control": {"type": "ephemeral"},
         })
-    import re
-    from llm_light.editor import _ANY_BLOCK
     current_blocks.append({"type": "text",
                            "text": (skeleton_note + ("" if no_retrieval else _doc_excerpts_text(query))
                                     + _question_text(query, _with_images(context, images)))})
@@ -1179,6 +1238,7 @@ def chat(query, auto_apply=False, use_index=True, context="", images=(), no_retr
     # blocked by --tools "") from changes the user had pending.
     pre_modified = _git_modified_snapshot() if _agent_oauth() else set()
 
+    corrections = _Corrections()
     try:
         for attempt in range(3):
             # Esc stops the turn like Ctrl+C, only while the model answers (esc_key.py).
@@ -1187,18 +1247,20 @@ def chat(query, auto_apply=False, use_index=True, context="", images=(), no_retr
                 reply, usage, was_streamed = providers.active().complete(create_kwargs)
 
             planned, edits = _plan_split(parse_edit_blocks(reply))
-            edits = _drop_cut_off_edits(edits)
+            edits = corrections.merged(_drop_cut_off_edits(edits))
 
             if edits:
                 lint_errs = apply_edits(edits, check_only=True)
                 if lint_errs:
                     _record_usage(usage, routed_model)
 
-                    print(f"\n  {_T_ERR}  {_ANSI_RED}Syntax errors detected — requesting correction (attempt {attempt+1}/3)…{_ANSI_RESET}")
+                    outcome = f"requesting correction (attempt {attempt+1}/3)…" if attempt < 2 \
+                        else "Gave up after 3 attempts; no edit was applied"
+                    print(f"\n  {_T_ERR}  {_ANSI_RED}Syntax errors detected — {outcome}{_ANSI_RESET}")
                     for err in lint_errs:
                         print(f"    {_ANSI_DIM}{err.strip().replace(chr(10), ' ')}{_ANSI_RESET}")
 
-                    err_msg = "[Error] The code you provided failed with the following errors:\n" + "\n".join(lint_errs) + "\nPlease provide corrected SEARCH/REPLACE blocks."
+                    err_msg = corrections.request(lint_errs, edits)
 
                     create_kwargs["messages"].append({"role": "assistant", "content": reply})
                     create_kwargs["messages"].append({"role": "user", "content": [{"type": "text", "text": err_msg}]})
@@ -1214,10 +1276,10 @@ def chat(query, auto_apply=False, use_index=True, context="", images=(), no_retr
 
             if edits:
                 labels = ", ".join(e["path"] for e in edits)
-                clean_reply = _ANY_BLOCK.sub("", reply).strip()
+                clean_reply = strip_edit_blocks(reply).strip()
                 clean_reply = (clean_reply + f"\n[Files edited: {labels}]").strip()
             else:
-                clean_reply = reply
+                clean_reply = reply if reply.strip() else _NO_TEXT
             state.conversation_history.append({"role": "assistant", "content": clean_reply})
             from llm_light.commands import record_reply
             record_reply(reply)
@@ -1231,12 +1293,15 @@ def chat(query, auto_apply=False, use_index=True, context="", images=(), no_retr
             turns = state.turn_count
             state.checkpoints.append(turn_checkpoint)
 
-            explanation = _ANY_BLOCK.sub("", reply).strip() if edits else reply
+            explanation = strip_edit_blocks(reply).strip() if edits else reply
             if explanation and not was_streamed:
                 print(f"\n{_ANSI_CYAN}{_ANSI_BOLD}{_SYM_RESP}{_ANSI_RESET} ", end="", flush=True)
                 _print_reply(explanation)
                 sys.stdout.flush()
+            _no_answer(reply, edits or planned)
             _report_plan(planned)
+            if corrections.missing(planned, edits):
+                print(f"  {_T_ERR}  {corrections.missing(planned, edits)}")
             if edits:
                 apply_edits(edits, explanation=explanation, auto_apply=auto_apply)
             elif _agent_oauth():
@@ -1350,8 +1415,6 @@ def _one_shot_turn(prompt, auto_apply, use_index, context="", images=()):
         _accumulate_compression_stats(info, routed_model)
 
     from llm_light.indexer import _chunk_label
-    import re
-    from llm_light.editor import _ANY_BLOCK
 
     if hits:
         names = "  ".join(_chunk_label(p) for p, _ in hits)
@@ -1376,24 +1439,26 @@ def _one_shot_turn(prompt, auto_apply, use_index, context="", images=()):
     # See chat() for rationale — snapshot to detect agent edits in OAUTH mode.
     pre_modified = _git_modified_snapshot() if _agent_oauth() else set()
 
+    corrections = _Corrections()
     try:
         for attempt in range(3):
             state.last_stop_reason = None
             reply, usage, was_streamed = providers.active().complete(create_kwargs)
 
             planned, edits = _plan_split(parse_edit_blocks(reply))
-            edits = _drop_cut_off_edits(edits)
+            edits = corrections.merged(_drop_cut_off_edits(edits))
 
             if edits:
                 lint_errs = apply_edits(edits, check_only=True)
                 if lint_errs:
                     _record_usage(usage, routed_model)
 
-                    print(f"  {_T_ERR}  Syntax errors — correcting (attempt {attempt+1}/3)…", file=sys.stderr)
+                    if attempt < 2:
+                        print(f"  {_T_ERR}  Syntax errors — correcting (attempt {attempt+1}/3)…", file=sys.stderr)
                     for err in lint_errs:
                         print(f"    {err.strip().replace(chr(10), ' ')}", file=sys.stderr)
 
-                    err_msg = "[Error] The code you provided failed with the following errors:\n" + "\n".join(lint_errs) + "\nPlease provide corrected SEARCH/REPLACE blocks."
+                    err_msg = corrections.request(lint_errs, edits)
                     create_kwargs["messages"].append({"role": "assistant", "content": reply})
                     create_kwargs["messages"].append({"role": "user", "content": [{"type": "text", "text": err_msg}]})
 
@@ -1405,12 +1470,15 @@ def _one_shot_turn(prompt, auto_apply, use_index, context="", images=()):
             from llm_light.commands import record_reply
             record_reply(reply)
 
-            explanation = _ANY_BLOCK.sub("", reply).strip() if edits else reply
+            explanation = strip_edit_blocks(reply).strip() if edits else reply
             if explanation and not was_streamed:
                 print(f"\n{_ANSI_CYAN}{_ANSI_BOLD}{_SYM_RESP}{_ANSI_RESET} ", end="", flush=True)
                 print(explanation)
                 sys.stdout.flush()
+            unanswered = _no_answer(reply, edits or planned, file=sys.stderr)
             _report_plan(planned, file=sys.stderr)
+            if corrections.missing(planned, edits):
+                print(f"  {_T_ERR}  {corrections.missing(planned, edits)}", file=sys.stderr)
             if edits:
                 apply_edits(edits, explanation=explanation, auto_apply=auto_apply)
             elif _agent_oauth():
@@ -1422,7 +1490,7 @@ def _one_shot_turn(prompt, auto_apply, use_index, context="", images=()):
             else:
                 print(f"  {_ANSI_DIM}{usage_unavailable(providers.active().name)}{_ANSI_RESET}",
                       file=sys.stderr)
-            return True
+            return not unanswered
 
         # A script must be able to tell: this used to exit 0 with no edit applied.
         raise SystemExit(f"{_T_ERR} Gave up after 3 attempts with syntax errors: " + "; ".join(lint_errs))

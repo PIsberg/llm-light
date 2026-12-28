@@ -134,6 +134,9 @@ def stream_chat_response(client, view=None, **create_kwargs) -> Tuple[str, Dict[
         state.turn_stream = stream  # Esc on Windows closes it (esc_key._stop_turn_windows)
         try:
             response_text, usage = handler.process_stream(stream, view=view)
+        except BaseException as e:
+            e.partial = (handler.buffer, handler._get_usage_dict())  # shown, and billed, so far
+            raise
         finally:
             state.turn_stream = None
         # The complete message (stop_reason, tool_use blocks, exact usage) for

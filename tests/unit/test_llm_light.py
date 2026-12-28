@@ -1759,7 +1759,7 @@ class TestSkeletonHelpers(unittest.TestCase):
         import llm_light as cl
         cl._skeleton_md_hashes = {"ghost.md": "abc123"}
         cl._skeleton_md_parts  = {"ghost.md": "old content"}
-        changed = _refresh_single_md("ghost.md")
+        changed = _refresh_single_md("ghost.md", None)
         self.assertTrue(changed)
         self.assertNotIn("ghost.md", cl._skeleton_md_parts)
 
@@ -1775,7 +1775,7 @@ class TestSkeletonHelpers(unittest.TestCase):
                 h = _file_hash(p)
                 cl._skeleton_md_hashes = {"notes.md": h}
                 cl._skeleton_md_parts  = {"notes.md": "cached content"}
-                changed = _refresh_single_md("notes.md")
+                changed = _refresh_single_md("notes.md", None)
                 self.assertFalse(changed)
             finally:
                 os.chdir(orig)
@@ -3342,90 +3342,7 @@ class TestHeartbeat(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# SourceHandler — event handling
-# ---------------------------------------------------------------------------
-
-class TestSourceHandler(unittest.TestCase):
-
-    def test_on_modified_source_file(self):
-        from llm_light import SourceHandler
-        import llm_light as cl
-        handler = SourceHandler()
-        event = MagicMock()
-        event.is_directory = False
-        event.src_path = "src/Foo.py"
-        with patch("llm_light._debounce") as mock_debounce:
-            handler.on_modified(event)
-        mock_debounce.assert_called()
-
-    def test_on_modified_md_file(self):
-        from llm_light import SourceHandler
-        handler = SourceHandler()
-        event = MagicMock()
-        event.is_directory = False
-        event.src_path = "README.md"
-        with patch("llm_light._debounce") as mock_debounce:
-            handler.on_modified(event)
-        mock_debounce.assert_called()
-
-    def test_on_modified_directory_ignored(self):
-        from llm_light import SourceHandler
-        handler = SourceHandler()
-        event = MagicMock()
-        event.is_directory = True
-        event.src_path = "src/"
-        with patch("llm_light._debounce") as mock_debounce:
-            handler.on_modified(event)
-        mock_debounce.assert_not_called()
-
-    def test_on_created_source_file(self):
-        from llm_light import SourceHandler
-        handler = SourceHandler()
-        event = MagicMock()
-        event.is_directory = False
-        event.src_path = "src/New.java"
-        with patch("llm_light._debounce"), \
-             patch("llm_light.refresh_skeleton_only"):
-            handler.on_created(event)
-
-    def test_on_deleted_source_file(self):
-        from llm_light import SourceHandler
-        import llm_light as cl
-        handler = SourceHandler()
-        event = MagicMock()
-        event.is_directory = False
-        event.src_path = "src/Gone.py"
-        with patch("llm_light._remove_file_from_index") as mock_remove, \
-             patch("llm_light.refresh_skeleton_only"):
-            handler.on_deleted(event)
-        mock_remove.assert_called_with("src/Gone.py")
-
-    def test_on_deleted_md_file(self):
-        from llm_light import SourceHandler
-        handler = SourceHandler()
-        event = MagicMock()
-        event.is_directory = False
-        event.src_path = "docs/guide.md"
-        with patch("llm_light.refresh_md_file") as mock_refresh:
-            handler.on_deleted(event)
-        mock_refresh.assert_called()
-
-    def test_on_moved_source_file(self):
-        from llm_light import SourceHandler
-        handler = SourceHandler()
-        event = MagicMock()
-        event.is_directory = False
-        event.src_path = "old.py"
-        event.dest_path = "new.py"
-        with patch("llm_light._remove_file_from_index") as mock_remove, \
-             patch("llm_light._debounce"), \
-             patch("llm_light.refresh_skeleton_only"):
-            handler.on_moved(event)
-        mock_remove.assert_called_with("old.py")
-
-
-# ---------------------------------------------------------------------------
-# refresh_skeleton_only / refresh_md_file
+# refresh_skeleton_only / refresh_md_files
 # ---------------------------------------------------------------------------
 
 class TestRefreshHelpers(unittest.TestCase):
@@ -3441,8 +3358,8 @@ class TestRefreshHelpers(unittest.TestCase):
             finally:
                 os.chdir(orig)
 
-    def test_refresh_md_file_when_changed(self):
-        from llm_light import refresh_md_file
+    def test_refresh_md_files_when_changed(self):
+        from llm_light import refresh_md_files
         import llm_light as cl
         with tempfile.TemporaryDirectory() as tmpdir:
             orig = os.getcwd()
@@ -3453,43 +3370,11 @@ class TestRefreshHelpers(unittest.TestCase):
                 # Force hash miss
                 cl._skeleton_md_hashes.pop(str(p), None)
                 with patch("llm_light.warm_cache"):
-                    refresh_md_file(str(p))
+                    refresh_md_files([str(p)])
             finally:
                 os.chdir(orig)
                 cl._skeleton_md_hashes.pop(str(Path(tmpdir) / "new_note.md"), None)
                 cl._skeleton_md_parts.pop(str(Path(tmpdir) / "new_note.md"), None)
-
-
-# ---------------------------------------------------------------------------
-# _debounce
-# ---------------------------------------------------------------------------
-
-class TestDebounce(unittest.TestCase):
-
-    def test_debounce_cancels_previous_and_schedules_new(self):
-        from llm_light import _debounce
-        import llm_light as cl
-        calls = []
-        fn = lambda: calls.append(1)
-        # Use a very short delay to test behavior
-        _debounce("test_key", fn, delay=0.001)
-        # Check that a timer was registered
-        self.assertIn("test_key", cl._file_timers)
-        # Cancel it to avoid side effects
-        cl._file_timers.pop("test_key").cancel()
-
-    def test_debounce_replaces_existing(self):
-        from llm_light import _debounce
-        import llm_light as cl
-        fn1 = lambda: None
-        fn2 = lambda: None
-        _debounce("replace_key", fn1, delay=60)
-        timer1 = cl._file_timers.get("replace_key")
-        _debounce("replace_key", fn2, delay=60)
-        timer2 = cl._file_timers.get("replace_key")
-        self.assertIsNot(timer1, timer2)
-        # Clean up
-        cl._file_timers.pop("replace_key").cancel()
 
 
 # ---------------------------------------------------------------------------
@@ -3830,55 +3715,6 @@ class TestRetrieveNomicPrefix(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# Watcher — on_deleted with pending timer
-# ---------------------------------------------------------------------------
-
-class TestSourceHandlerTimerCleanup(unittest.TestCase):
-
-    def test_on_deleted_cancels_pending_timer(self):
-        from llm_light import SourceHandler
-        import llm_light as cl
-        # Plant a fake timer
-        mock_timer = MagicMock()
-        cl._file_timers["src/delete_me.py"] = mock_timer
-
-        handler = SourceHandler()
-        event = MagicMock()
-        event.is_directory = False
-        event.src_path = "src/delete_me.py"
-
-        with patch("llm_light._remove_file_from_index"), \
-             patch("llm_light.refresh_skeleton_only"):
-            handler.on_deleted(event)
-        mock_timer.cancel.assert_called_once()
-        self.assertNotIn("src/delete_me.py", cl._file_timers)
-
-
-# ---------------------------------------------------------------------------
-# on_moved — md to md
-# ---------------------------------------------------------------------------
-
-class TestSourceHandlerMoved(unittest.TestCase):
-
-    def test_on_moved_md_file(self):
-        from llm_light import SourceHandler
-        import llm_light as cl
-        handler = SourceHandler()
-        event = MagicMock()
-        event.is_directory = False
-        event.src_path = "old.md"
-        event.dest_path = "new.md"
-        cl._skeleton_md_hashes["old.md"] = "abc"
-        cl._skeleton_md_parts["old.md"] = "old content"
-
-        with patch("llm_light._debounce"):
-            handler.on_moved(event)
-        # Old md should be cleaned up
-        self.assertNotIn("old.md", cl._skeleton_md_hashes)
-        self.assertNotIn("old.md", cl._skeleton_md_parts)
-
-
-# ---------------------------------------------------------------------------
 # _run_command — exception path (subprocess.run raises)
 # ---------------------------------------------------------------------------
 
@@ -4022,59 +3858,6 @@ class TestChatLintRetry(unittest.TestCase):
                 self.assertGreaterEqual(call_count[0], 2)
             finally:
                 os.chdir(orig)
-
-
-# ---------------------------------------------------------------------------
-# SourceHandler — on_created with md file
-# ---------------------------------------------------------------------------
-
-class TestSourceHandlerCreated(unittest.TestCase):
-
-    def test_on_created_md_file(self):
-        from llm_light import SourceHandler
-        handler = SourceHandler()
-        event = MagicMock()
-        event.is_directory = False
-        event.src_path = "docs/new.md"
-        with patch("llm_light._debounce") as mock_debounce:
-            handler.on_created(event)
-        mock_debounce.assert_called()
-
-    def test_on_created_directory_ignored(self):
-        from llm_light import SourceHandler
-        handler = SourceHandler()
-        event = MagicMock()
-        event.is_directory = True
-        event.src_path = "new_dir/"
-        with patch("llm_light._debounce") as mock_debounce:
-            handler.on_created(event)
-        mock_debounce.assert_not_called()
-
-    def test_on_moved_src_to_md(self):
-        """Moving a source file to an md file."""
-        from llm_light import SourceHandler
-        import llm_light as cl
-        handler = SourceHandler()
-        event = MagicMock()
-        event.is_directory = False
-        event.src_path = "old.py"
-        event.dest_path = "notes.md"
-        with patch("llm_light._remove_file_from_index") as mock_remove, \
-             patch("llm_light._debounce") as mock_debounce:
-            handler.on_moved(event)
-        mock_remove.assert_called_with("old.py")
-        mock_debounce.assert_called()
-
-    def test_on_moved_directory_ignored(self):
-        from llm_light import SourceHandler
-        handler = SourceHandler()
-        event = MagicMock()
-        event.is_directory = True
-        event.src_path = "old_dir/"
-        event.dest_path = "new_dir/"
-        with patch("llm_light._remove_file_from_index") as mock_remove:
-            handler.on_moved(event)
-        mock_remove.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -5086,90 +4869,6 @@ class TestIndexFilesVerbosePrint(unittest.TestCase):
                 cl.embedder = orig_embedder
             finally:
                 os.chdir(orig)
-
-
-# ---------------------------------------------------------------------------
-# deleted event — no timer, non-md, non-source file
-# ---------------------------------------------------------------------------
-
-class TestSourceHandlerDeletedNonSource(unittest.TestCase):
-
-    def test_on_deleted_non_source_non_md(self):
-        from llm_light import SourceHandler
-        handler = SourceHandler()
-        event = MagicMock()
-        event.is_directory = False
-        event.src_path = "image.png"
-        with patch("llm_light.refresh_skeleton_only") as mock_refresh:
-            handler.on_deleted(event)
-        mock_refresh.assert_called()
-
-
-# ---------------------------------------------------------------------------
-# on_moved — destination not source/md
-# ---------------------------------------------------------------------------
-
-class TestSourceHandlerMovedNonSource(unittest.TestCase):
-
-    def test_on_moved_non_source(self):
-        from llm_light import SourceHandler
-        handler = SourceHandler()
-        event = MagicMock()
-        event.is_directory = False
-        event.src_path = "old.txt"
-        event.dest_path = "new.txt"
-        with patch("llm_light.refresh_skeleton_only") as mock_refresh:
-            handler.on_moved(event)
-        mock_refresh.assert_called()
-
-
-# ---------------------------------------------------------------------------
-# SourceHandler — on_deleted directory
-# ---------------------------------------------------------------------------
-
-class TestSourceHandlerDeletedDir(unittest.TestCase):
-
-    def test_on_deleted_directory_ignored(self):
-        from llm_light import SourceHandler
-        handler = SourceHandler()
-        event = MagicMock()
-        event.is_directory = True
-        event.src_path = "src/"
-        with patch("llm_light._remove_file_from_index") as mock_remove:
-            handler.on_deleted(event)
-        mock_remove.assert_not_called()
-
-
-# ---------------------------------------------------------------------------
-# SourceHandler — on_moved with timer for src and dest
-# ---------------------------------------------------------------------------
-
-class TestSourceHandlerMovedWithTimer(unittest.TestCase):
-
-    def test_on_moved_cancels_timer_for_dest(self):
-        from llm_light import SourceHandler
-        import llm_light as cl
-        handler = SourceHandler()
-        event = MagicMock()
-        event.is_directory = False
-        event.src_path = "old.py"
-        event.dest_path = "new.py"
-
-        # Plant timers for both src and dest
-        mock_timer_src = MagicMock()
-        mock_timer_dest = MagicMock()
-        cl._file_timers["old.py"] = mock_timer_src
-        cl._file_timers["new.py"] = mock_timer_dest
-
-        with patch("llm_light._remove_file_from_index"), \
-             patch("llm_light._debounce"), \
-             patch("llm_light.refresh_skeleton_only"):
-            handler.on_moved(event)
-
-        mock_timer_src.cancel.assert_called_once()
-        mock_timer_dest.cancel.assert_called_once()
-        self.assertNotIn("old.py", cl._file_timers)
-        self.assertNotIn("new.py", cl._file_timers)
 
 
 # ---------------------------------------------------------------------------
@@ -6288,6 +5987,16 @@ class TestStartChatLoop(unittest.TestCase):
             self.assertIn("Claude: x", ask.call_args.args[0])
             self.assertEqual(undo.called, reverted, picked)
 
+    def test_undo_names_an_edit_that_was_not_committed(self):
+        """An edit of a file with the user's own changes is taken back without a commit."""
+        import llm_light as cl
+        with patch("llm_light.git_manager.uncommitted_edit", return_value={"names": ["a.py", "b.py"]}), \
+             patch("llm_light.git_manager.undo_last_commit", return_value=True) as undo, \
+             patch.object(cl.main, "choose", return_value="yes") as ask:
+            self._run_start_chat(["/undo", "exit"])
+        self.assertIn("a.py, b.py", ask.call_args.args[0])
+        self.assertTrue(undo.called)
+
     def test_slash_menu_lists_commands_with_descriptions(self):
         """Typing "/" offers every command with what it does."""
         import llm_light.main as m
@@ -6924,7 +6633,8 @@ class TestGitManager(unittest.TestCase):
         # Should contain the latest commits
         self.assertTrue(any("Add file" in h for h in history))
 
-    def test_auto_commit_stages_all_when_no_files_provided(self):
+    def test_auto_commit_without_files_commits_nothing(self):
+        # It used to stage everything, the user's own work included. Nothing calls it so.
         from llm_light import git_manager
         # Modify multiple files
         Path("a.py").write_text("a = 1\n", encoding="utf-8")
@@ -6932,13 +6642,10 @@ class TestGitManager(unittest.TestCase):
         
         captured = io.StringIO()
         with patch("sys.stdout", captured):
-            # Pass empty list to stage all
             result = git_manager.auto_commit([], "Batch update")
-        
-        self.assertTrue(result)
-        # Both files should be committed
-        msg = git_manager.get_last_commit_message()
-        self.assertIn("Batch update", msg)
+
+        self.assertFalse(result)
+        self.assertNotIn("Batch update", git_manager.get_last_commit_message())
 
 
 class TestIndexGate(unittest.TestCase):

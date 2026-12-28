@@ -60,6 +60,20 @@ class TestShouldRetry(unittest.TestCase):
         error.status_code = 503
         self.assertTrue(_should_retry(error))
 
+    def test_an_overload_inside_a_stream_is_retriable(self):
+        """The stream answered 200 before it failed, so only the error's type tells."""
+        body = {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}
+        response = httpx.Response(200, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"))
+        self.assertTrue(_should_retry(anthropic.APIStatusError("Overloaded", response=response, body=body)))
+        body["error"]["type"] = "invalid_request_error"
+        self.assertFalse(_should_retry(anthropic.APIStatusError("no", response=response, body=body)))
+
+    def test_a_connection_dropped_inside_a_stream_is_retriable(self):
+        """The SDK wraps connection errors only until the response begins."""
+        self.assertTrue(_should_retry(httpx.RemoteProtocolError("peer closed connection")))
+        self.assertTrue(_should_retry(httpx.ReadError("reset")))
+        self.assertFalse(_should_retry(httpx.InvalidURL("no")))
+
     def test_authentication_error_not_retriable(self):
         """AuthenticationError (401) should not be retriable."""
         error = _make_status_error(anthropic.AuthenticationError, "invalid key", 401)

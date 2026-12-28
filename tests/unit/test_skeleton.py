@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 from llm_light.skeleton import (
     build_skeleton, _assemble_skeleton, _render_md_file,
-    _refresh_single_md, _refresh_tree_only, _is_skipped,
+    _refresh_single_md, _refresh_tree_only, _is_skipped, _tracked_md,
 )
 from llm_light.indexer import _file_hash
 
@@ -245,14 +245,14 @@ class TestDocsAnAgentCanOpen(unittest.TestCase):
         self._use("claude")
         before = build_skeleton()
         Path("docs/GUIDE.md").write_text("# Heading\nedited", encoding="utf-8")
-        self.assertFalse(_refresh_single_md(str(Path("docs/GUIDE.md"))))
+        self.assertFalse(_refresh_single_md(str(Path("docs/GUIDE.md")), _tracked_md()))
         self.assertEqual(_assemble_skeleton(), before)
 
     def test_editing_the_readme_still_changes_the_prompt(self):
         self._use("claude")
         build_skeleton()
         Path("README.md").write_text("# Heading\nedited-readme", encoding="utf-8")
-        self.assertTrue(_refresh_single_md("README.md"))
+        self.assertTrue(_refresh_single_md("README.md", _tracked_md()))
         self.assertIn("edited-readme", _assemble_skeleton())
 
     def test_the_readme_match_ignores_case_and_needs_the_root(self):
@@ -313,14 +313,14 @@ class TestUntrackedMarkdown(unittest.TestCase):
     def test_watcher_refresh_does_not_add_an_untracked_file(self):
         import llm_light as cl
         build_skeleton()
-        self.assertFalse(_refresh_single_md("DRAFT.md"))
+        self.assertFalse(_refresh_single_md("DRAFT.md", _tracked_md()))
         self.assertNotIn("draft-body", _assemble_skeleton())
         self.assertNotIn("DRAFT.md", cl._skeleton_md_parts)
 
     def test_watcher_refresh_picks_up_a_tracked_file_edit(self):
         build_skeleton()
         Path("TRACKED.md").write_text("# Tracked doc\nedited-body", encoding="utf-8")
-        self.assertTrue(_refresh_single_md("TRACKED.md"))
+        self.assertTrue(_refresh_single_md("TRACKED.md", _tracked_md()))
         self.assertIn("edited-body", _assemble_skeleton())
 
     def test_staging_a_draft_brings_it_in_on_the_next_build(self):
@@ -371,7 +371,7 @@ class TestSkeletonHelpers(unittest.TestCase):
         import llm_light as cl
         cl._skeleton_md_hashes = {"ghost.md": "abc123"}
         cl._skeleton_md_parts = {"ghost.md": "old content"}
-        changed = _refresh_single_md("ghost.md")
+        changed = _refresh_single_md("ghost.md", _tracked_md())
         self.assertTrue(changed)
         self.assertNotIn("ghost.md", cl._skeleton_md_parts)
 
@@ -387,7 +387,7 @@ class TestSkeletonHelpers(unittest.TestCase):
                 h = _file_hash(p)
                 cl._skeleton_md_hashes = {"notes.md": h}
                 cl._skeleton_md_parts = {"notes.md": "cached content"}
-                changed = _refresh_single_md("notes.md")
+                changed = _refresh_single_md("notes.md", _tracked_md())
                 self.assertFalse(changed)
             finally:
                 os.chdir(orig)
@@ -582,9 +582,10 @@ class TestTreeFollowsTheDisk(unittest.TestCase):
         Path("brand_new_module.py").write_text("def b():\n    return 2\n", encoding="utf-8")
         event = type("Event", (), {"is_directory": False,
                                    "src_path": str(Path(self.tmpdir, "brand_new_module.py"))})()
-        with patch("llm_light.indexer._debounce"), \
+        with patch("llm_light.indexer._start_applier"), \
              patch("llm_light.llm._apply_skeleton") as apply:
             indexer.SourceHandler().on_created(event)
+            indexer.apply_changes()
         apply.assert_called_once()
         self.assertIn("brand_new_module", apply.call_args.args[0])  # the tree may write {a,brand_new_module}.py
 

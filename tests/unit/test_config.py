@@ -177,6 +177,21 @@ class TestMeasuredRetrievalDefaults(unittest.TestCase):
         self.assertEqual(out.stdout.strip(), "1.0", out.stderr)
 
 
+class TestABadSettingInTheEnvironment(unittest.TestCase):
+
+    def test_a_value_that_is_no_number_falls_back_to_the_default(self):
+        # It was a traceback out of the import, so even --help did not run.
+        print("\n  ▶ TestABadSettingInTheEnvironment.test_a_value_that_is_no_number_falls_back_to_the_default")
+        import subprocess
+        names = ("WORKTREE_BOOST", "LLMLINGUA_RATE", "LLMLINGUA_MIN_TOKENS")
+        read = "import llm_light.config as c; print(c.WORKTREE_BOOST, c.LLMLINGUA_TARGET_RATE, c.LLMLINGUA_MIN_TOKENS)"
+        for bad in ("half", "", "nan"):
+            env = dict(os.environ, **{f"LLM_LIGHT_{n}": bad for n in names})
+            out = subprocess.run([sys.executable, "-c", read], env=env, capture_output=True, text=True,
+                                 cwd=str(Path(__file__).resolve().parents[2]))
+            self.assertEqual(out.stdout.split(), ["1.0", "0.5", "800"], (bad, out.stderr[-300:]))
+
+
 class TestRetrievalBudgets(unittest.TestCase):
 
     def test_max_effort_retrieves_no_more_than_high(self):

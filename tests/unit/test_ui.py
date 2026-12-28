@@ -557,6 +557,29 @@ class TestStreamedMarkdownSplit(unittest.TestCase):
         self.assertEqual(done, "```\na\n\nb\n```\n")
         self.assertEqual(rest, "After")
 
+    def test_an_edit_block_with_a_fence_inside_is_committed_whole(self):
+        print("\n  ▶ TestStreamedMarkdownSplit.test_an_edit_block_with_a_fence_inside_is_committed_whole")
+        from llm_light.ui import _split_committable
+        head = "```markdown:README.md\n<<<<<<< SEARCH\n```bash\npip install x\n```\n"
+        self.assertEqual(_split_committable(head), ("", head))
+        block = head + "\n=======\nnew\n>>>>>>> REPLACE\n```\n"
+        self.assertEqual(_split_committable(block + "Done"), (block, "Done"))
+
+    def test_edit_block_with_a_fence_inside_shows_as_one_line(self):
+        print("\n  ▶ TestStreamedMarkdownSplit.test_edit_block_with_a_fence_inside_shows_as_one_line")
+        from llm_light.ui import _summarize_edit_blocks
+        edit = ("```markdown:README.md\n<<<<<<< SEARCH\n```bash\npip install x\n```\n"
+                "=======\nnew\n>>>>>>> REPLACE\n```\n")
+        new = "```markdown:docs/a.md\n# A\n```bash\nmake\n```\nEnd.\n```\n"
+        shown = _summarize_edit_blocks(f"Two changes.\n\n{edit}\n{new}\nDone.\n")
+        self.assertIn("edit to `README.md`", shown)
+        self.assertIn("new file `docs/a.md`", shown)
+        for hidden in ("SEARCH", "pip install", "make", "End."):
+            self.assertNotIn(hidden, shown)
+        # While it arrives, an inner fence does not end it.
+        self.assertIn("writing `docs/a.md`", _summarize_edit_blocks(new[:-9], streaming=True))
+        self.assertNotIn("make", _summarize_edit_blocks(new[:-9], streaming=True))
+
     def test_table_rows_stay_together(self):
         print("\n  ▶ TestStreamedMarkdownSplit.test_table_rows_stay_together")
         from llm_light.ui import _split_committable

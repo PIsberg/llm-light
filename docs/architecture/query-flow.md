@@ -33,9 +33,9 @@ This sequence diagram illustrates the complete flow from user query to response,
 | `/run <cmd>` | Run shell command and feed output to Claude |
 | `/loop <n or interval> <question>` | Repeat a question, up to `LOOP_MAX` turns |
 | `/allow [prefix]`, `/disallow <prefix>` | Change which commands the agent may run |
-| `/rewind` | Go back to before an earlier turn of this run: picks the turn from a menu, truncates the conversation to before it and resets the files to the commit HEAD was at then (`git reset --keep`). Refuses, changing nothing, if a commit since is not a `Claude:` one or a file it would reset has local edits. Edits the agent left uncommitted are not restored; compaction and `/clear` drop the earlier turns from the menu |
+| `/rewind` | Go back to before an earlier turn of this run: picks the turn from a menu, truncates the conversation to before it and resets the files to the commit HEAD was at then (`git reset --keep`, with what you had staged staged again). Refuses, changing nothing, if a commit since is not a `Claude:` one or a file it would reset has local edits. Edits written into files with your own uncommitted changes are taken out of them; what an interrupted agent turn left behind is not. Compaction and `/clear` drop the earlier turns from the menu |
 | `/<name> [args]` | Your own command: `~/.llm_light/commands/<name>.md` (or `$LLM_LIGHT_COMMANDS_DIR`). Its body is sent as the question, with `$ARGUMENTS` replaced by what you type after the name (without the placeholder, that text goes after the body). An optional `---` frontmatter `description:` shows in `/help` and the `/` menu. Names are lowercase letters, digits, `-` and `_`; a built-in name wins. A repository's own `.llm_light/commands/` is not read: it would be prompt text a cloned repo controls |
-| `/undo` | Undo the last `Claude:` commit. Keeps uncommitted work; refuses if the last commit is yours or its files have local edits |
+| `/undo` | Take back Claude's last edit: its `Claude:` commit, and what it wrote without committing (into a file that already held your uncommitted changes, an ignored file, or outside a git repository; this run only). Keeps your own work; refuses if the last commit is yours or the files changed since |
 | `/help` | Display help menu |
 | `exit` / `quit` | Quit the application |
 
@@ -121,7 +121,7 @@ else No edits
 end
 deactivate Editor
 
-LLM -> LLM : Update conversation_history\n(strip code blocks)
+LLM -> LLM : Update conversation_history\n(strip edit blocks)
 LLM -> LLM : Update session_tokens & cost
 LLM -> LLM : Persist global_stats to HOME
 LLM --> Main : Response complete
@@ -138,15 +138,18 @@ loop Every HEARTBEAT_SECS
 end
 
 note over Main : File watcher (Watchdog)
-loop On file change
-  Main -> Main : Detect .md or source file
-  alt .md file changed
-    Main -> Skeleton : _refresh_single_md()
-    Skeleton -> Skeleton : Rebuild skeleton
+loop 1.5 s after the last file change: apply_changes()
+  opt .md files changed
+    Main -> Skeleton : refresh_md_files()
     note right : no warm: the next turn\nwrites the new entry
-  else source file changed
-    Main -> Main : reindex_file()
-    note right : Re-chunk with tree-sitter\nRe-embed with sentence-transformers
+  end
+  opt a file added, deleted or moved
+    Main -> Skeleton : refresh_skeleton_only()
+    Skeleton -> Skeleton : List the files, rebuild the tree
+  end
+  opt source files changed
+    Main -> Main : reindex_file() for each, one save
+    note right : Re-chunk with tree-sitter\nEmbed the changed chunks
   end
 end
 

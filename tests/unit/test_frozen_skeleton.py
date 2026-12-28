@@ -51,6 +51,7 @@ class Session:
     def event(self, kind, name):
         event = MagicMock(is_directory=False, src_path=str(self.root / name))
         getattr(indexer.SourceHandler(), kind)(event)
+        indexer.apply_changes()
 
     def create(self, name, text="x = 1\n"):
         path = self.root / name
@@ -96,7 +97,7 @@ def session(tmp_path, monkeypatch):
     monkeypatch.setattr(llm, "notify", lambda *a, **k: None)
     monkeypatch.setattr(indexer, "reindex_file", lambda *a, **k: None)
     monkeypatch.setattr(indexer, "_remove_file_from_index", lambda *a, **k: None)
-    monkeypatch.setattr(indexer, "_debounce", lambda path, fn: fn())
+    monkeypatch.setattr(indexer, "_start_applier", lambda: None)  # Session.event applies them
     monkeypatch.setattr(state, "frozen_skeleton", None, raising=False)
     state.conversation_history[:] = []
     llm_light._update_skeleton()

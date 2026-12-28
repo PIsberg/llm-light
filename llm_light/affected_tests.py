@@ -88,7 +88,8 @@ def build_test_command(files, allowed=None):
     for entry in (config.ALLOWED_COMMANDS if allowed is None else allowed):
         _tool, prefix = config.command_rule(entry)
         if "pytest" in prefix:
-            return f"{prefix} {' '.join(files)} -q"
+            names = " ".join(f'"{f}"' if " " in f else f for f in files)
+            return f"{prefix} {names} -q"
     return None
 
 
@@ -120,7 +121,7 @@ def check_after_edit(written_files, root=None):
             print(f"  {_T_SYS}  Kept the edit; /undo reverts it.")
             return False
         if sys.stdin.isatty() and git_manager.is_git_repo() and choose(
-                "Revert the last commit?",
+                "Revert the edit?",
                 [("no", "No, keep the edit"), ("yes", "Yes, undo it")]) == "yes":
             git_manager.undo_last_commit()
         return False

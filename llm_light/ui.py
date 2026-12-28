@@ -9,6 +9,7 @@ from pathlib import Path
 
 from llm_light.config import PRICE_WRITE, ECONOMY_MODE, model_prices
 from llm_light.testing import TEST_MODE_TAG
+from llm_light import edit_blocks
 import llm_light.state as state
 
 try:
@@ -739,31 +740,25 @@ def _isatty(stream) -> bool:
 
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 
-# A file edit is a fenced block whose info string names a path
-# (```python:src/foo.py), the form editor.parse_edit_blocks applies.
-_EDIT_BLOCK_RE = re.compile(
-    r"^ {0,3}(`{3,}|~{3,})[a-zA-Z0-9_+-]*:([^\n`]+?)[ \t]*\n(.*?)^ {0,3}\1[ \t]*$",
-    re.MULTILINE | re.DOTALL,
-)
-_OPEN_EDIT_RE = re.compile(r"^ {0,3}(?:`{3,}|~{3,})[a-zA-Z0-9_+-]*:([^\n`]+?)[ \t]*\n", re.MULTILINE)
-
 
 def _summarize_edit_blocks(text: str, streaming: bool = False) -> str:
     """Show each file-edit block as one line; the diff after the turn shows
     the change itself. While streaming, an unfinished edit block becomes
     "writing <path>…" instead of a growing wall of SEARCH/REPLACE text."""
-    def _line(m):
-        path, body = m.group(2).strip(), m.group(3)
-        kind = "edit to" if "<<<<<<< SEARCH" in body else "new file"
-        return f"✎ {kind} `{path}`" if _UNICODE else f"* {kind} `{path}`"
-    text = _EDIT_BLOCK_RE.sub(_line, text)
-    if streaming:
-        m = _OPEN_EDIT_RE.search(text)
-        if m:
-            ellipsis = "…" if _UNICODE else "..."
-            pencil = "✎" if _UNICODE else "*"
-            text = text[:m.start()] + f"{pencil} writing `{m.group(1).strip()}`{ellipsis}"
-    return text
+    mark = "✎" if _UNICODE else "*"
+    out, pos = [], 0
+    for block in edit_blocks.scan(text, partial=streaming):
+        out.append(text[pos:block.start])
+        if block.closed:
+            kind = "new file" if block.edits and block.edits[0]["type"] == "new" else "edit to"
+            line = f"{mark} {kind} `{block.path}`"
+        elif streaming:
+            line = f"{mark} writing `{block.path}`{'…' if _UNICODE else '...'}"
+        else:
+            line = text[block.start:block.end]
+        out.append(line + ("\n" if text[block.start:block.end].endswith("\n") and block.closed else ""))
+        pos = block.end
+    return "".join(out) + text[pos:]
 
 
 def _split_committable(text: str) -> tuple[str, str]:
@@ -775,8 +770,19 @@ def _split_committable(text: str) -> tuple[str, str]:
     """
     cut = pos = 0
     fence = None
-    for line in text.split("\n")[:-1]:  # the last piece has no newline yet
+    lines = text.split("\n")[:-1]  # the last piece has no newline yet
+    skip_to = 0
+    for i, line in enumerate(lines):
         pos += len(line) + 1
+        if i < skip_to:             # inside an edit block, which may hold fences of its own
+            if i == skip_to - 1:
+                cut = pos
+            continue
+        if not fence and edit_blocks.is_edit_fence(line):
+            skip_to, _path, _edits, closed = edit_blocks.read_block(lines, i, partial=True)
+            if not closed:
+                break
+            continue
         m = _FENCE_RE.match(line)
         if fence:
             if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) \

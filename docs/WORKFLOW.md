@@ -2,7 +2,7 @@
 
 Every workflow lives in `.github/workflows/`. This page lists what each one runs, in order, and the command to run the same step locally. Read the YAML for the exact versions and pinned action SHAs, which change often.
 
-Every job starts with the same `step-security/harden-runner` step in `audit` mode (in `installers.yml`, on the Linux job only), which records outbound calls without blocking them. Permissions are read-only at the workflow level (`read-all` or `contents: read`). Four jobs grant more: `scorecards.yml` asks for `id-token: write` to publish its results, the `sbom` job in `sbom.yml` asks for `contents: write`, which its release-upload step needs, and the `testpypi` and `pypi` jobs in `publish.yml` ask for `id-token: write`, which trusted publishing needs. A job's own `permissions` block replaces the workflow-level one, so a job-level grant must list every permission the job uses.
+Every job starts with the same `step-security/harden-runner` step in `audit` mode (on Linux only: not in the Windows and macOS jobs of `installers.yml` and `test.yml`), which records outbound calls without blocking them. Permissions are read-only at the workflow level (`read-all` or `contents: read`). Four jobs grant more: `scorecards.yml` asks for `id-token: write` to publish its results, the `sbom` job in `sbom.yml` asks for `contents: write`, which its release-upload step needs, and the `testpypi` and `pypi` jobs in `publish.yml` ask for `id-token: write`, which trusted publishing needs. A job's own `permissions` block replaces the workflow-level one, so a job-level grant must list every permission the job uses.
 
 ## At a glance
 
@@ -23,7 +23,7 @@ Which of these are required to merge is a repository setting, not something the 
 
 ## `test.yml`: Test Suite
 
-Runs on Python 3.12 on `ubuntu-latest`. Steps, in order:
+Two jobs, both on Python 3.12. `test` runs on `ubuntu-latest`; its steps, in order:
 
 1. **Harden the runner**, then **checkout** and **set up Python 3.12**.
 2. **Install dependencies.** `pip install -r requirements.txt` plus `pytest` and `pytest-timeout`, so the suite runs on the dependencies the installers give a user (#72), and `mcp`, the optional `llm-light-cli[mcp]` extra, which `tests/integration/test_mcp_stdio.py` needs to run a real MCP server. `datasets` is not installed: only the live SWE-bench mode of `benchmark_retrieval.py` needs it, and CI runs the offline fixture.
@@ -34,6 +34,8 @@ Runs on Python 3.12 on `ubuntu-latest`. Steps, in order:
 4. **Run integration and utilities tests.** `pytest tests/integration/ tests/utilities/` with a 120 s timeout and `-x`. These are import and wiring checks, and they need no network.
 5. **Run analytical benchmark.** Runs `tests/benchmarks/benchmark.py --json` into `tests/baseline_token_stats_new.json`, then `tests/linting/check_regression.py tokens` compares it with `tests/fixtures/baseline_token_stats.json`. The step fails if `check_regression.py` finds the numbers regressed against the baseline.
 6. **Run retrieval benchmark (offline fixture).** Runs `benchmark_retrieval.py` on `tests/fixtures/retrieval_cases.json`, then `check_regression.py retrieval` compares it with `tests/fixtures/baseline_retrieval_stats.json`.
+
+`test-windows` runs the same tests (steps 2 to 4, without `-x`) on `windows-latest`. Much of the code is for Windows alone, such as the shell a command runs in, the PowerShell rules and Esc in the console, and the Linux job skips or never reaches it. Tests marked for one platform are skipped on the other, so neither job alone runs them all.
 
 Steps 5 and 6 write their `*_new.json` output into `tests/`. Those files are not meant to be committed. Do not commit them by accident.
 

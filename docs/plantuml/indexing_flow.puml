@@ -38,7 +38,7 @@ if (HYBRID_RETRIEVAL?\n(default on; LLM_LIGHT_HYBRID=0 turns it off)) then (yes)
     if (Chunks still missing dense vectors?) then (yes)
       if (dense mode) then (background)
         :all-mpnet-base-v2 encodes\na batch at a time (~380 s cold);
-        :Store emb, save cache;
+        :Store emb, save the cache\nevery 30 s and at the end;
       elseif (sync) then
         :Same, but wait for it;
       else (skip: one-shot run)
@@ -88,9 +88,10 @@ stop
 
 note right
   Incremental Indexing:
-  - Only changed files re-indexed
-  - File watcher on save
-  - Debounced at 1.5s
+  - Only changed files re-chunked,
+    only changed chunks embedded
+  - File watcher: one pass 1.5 s
+    after the last change
   - Never loads index.pkl
     (deleted if found)
 end note

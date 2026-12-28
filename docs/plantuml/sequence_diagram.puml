@@ -76,7 +76,7 @@ else No edits
 end
 deactivate Editor
 
-LLM -> LLM : Update conversation_history\n(strip code blocks)
+LLM -> LLM : Update conversation_history\n(strip edit blocks)
 LLM -> LLM : Update session_tokens & cost
 LLM -> LLM : Persist global_stats to HOME
 LLM --> Main : Response complete
@@ -93,15 +93,18 @@ loop Every HEARTBEAT_SECS
 end
 
 note over Main : File watcher (Watchdog)
-loop On file change
-  Main -> Main : Detect .md or source file
-  alt .md file changed
-    Main -> Skeleton : _refresh_single_md()
-    Skeleton -> Skeleton : Rebuild skeleton
+loop 1.5 s after the last file change: apply_changes()
+  opt .md files changed
+    Main -> Skeleton : refresh_md_files()
     note right : no warm: the next turn\nwrites the new entry
-  else source file changed
-    Main -> Main : reindex_file()
-    note right : Re-chunk with tree-sitter\nRe-embed with sentence-transformers
+  end
+  opt a file added, deleted or moved
+    Main -> Skeleton : refresh_skeleton_only()
+    Skeleton -> Skeleton : List the files, rebuild the tree
+  end
+  opt source files changed
+    Main -> Main : reindex_file() for each, one save
+    note right : Re-chunk with tree-sitter\nEmbed the changed chunks
   end
 end
 

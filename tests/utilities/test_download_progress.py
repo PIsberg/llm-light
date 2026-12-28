@@ -38,6 +38,29 @@ class TestModelCaching:
         # Should return False for fake models
         assert is_cached is False
 
+    def test_a_model_is_found_under_the_owner_the_hub_files_it_under(self, tmp_path, monkeypatch):
+        # "all-mpnet-base-v2" is stored as models--sentence-transformers--all-mpnet-base-v2,
+        # so each start announced a 420 MB download of a model already on disk.
+        monkeypatch.delenv("HF_HUB_CACHE", raising=False)
+        monkeypatch.setenv("HF_HOME", str(tmp_path))
+        assert _check_model_cached("all-mpnet-base-v2") is False
+        (tmp_path / "hub" / "models--sentence-transformers--all-mpnet-base-v2" / "snapshots" / "abc").mkdir(parents=True)
+        assert _check_model_cached("all-mpnet-base-v2") is True
+        assert _check_model_cached("sentence-transformers/all-mpnet-base-v2") is True
+        assert _check_model_cached("other/all-mpnet-base-v2") is False
+
+    def test_a_download_that_never_got_a_snapshot_is_not_cached(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("HF_HUB_CACHE", raising=False)
+        monkeypatch.setenv("HF_HOME", str(tmp_path))
+        (tmp_path / "hub" / "models--owner--m" / "blobs").mkdir(parents=True)
+        assert _check_model_cached("owner/m") is False
+
+    def test_hf_hub_cache_moves_the_cache(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HF_HOME", str(tmp_path / "home"))
+        monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "elsewhere"))
+        (tmp_path / "elsewhere" / "models--owner--m" / "snapshots" / "abc").mkdir(parents=True)
+        assert _check_model_cached("owner/m") is True
+
     def test_model_sizes_defined(self):
         """Test that common models have sizes defined."""
         assert "all-MiniLM-L6-v2" in _MODEL_SIZES
@@ -77,6 +100,29 @@ class TestModelLoading:
                 # Should load without progress (just call SentenceTransformer)
                 mock_st.assert_called_once()
                 assert result == mock_model
+
+    def test_a_cached_model_is_read_without_asking_the_hub(self):
+        """With huggingface.co unreachable, a model on disk took 21 s to load, or failed."""
+        for quiet in (True, False):
+            with patch('llm_light.executor._check_model_cached', return_value=True), \
+                 patch('llm_light.executor.SentenceTransformer') as mock_st:
+                _load_embedding_model("all-MiniLM-L6-v2", quiet=quiet)
+            mock_st.assert_called_once()
+            assert mock_st.call_args.kwargs.get("local_files_only") is True
+
+    def test_a_half_downloaded_model_is_fetched_again(self, capsys):
+        model = MagicMock()
+
+        def load(name, local_files_only=False, **kwargs):
+            if local_files_only:
+                raise OSError("no file named model.safetensors")
+            return model
+
+        for quiet in (True, False):
+            with patch('llm_light.executor._check_model_cached', return_value=True), \
+                 patch('llm_light.executor.SentenceTransformer', side_effect=load):
+                assert _load_embedding_model("all-MiniLM-L6-v2", quiet=quiet) is model
+            assert ("Downloading" in capsys.readouterr().out) is not quiet
 
     def test_load_embedding_model_with_tqdm(self):
         """Test loading with tqdm progress display."""

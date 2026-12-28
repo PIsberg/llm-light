@@ -589,7 +589,7 @@ def retrieve(query, token_budget=None, effort="medium", exclude_files=None):
         raise state.embedder_load_error
 
     query_prefix = _QUERY_PREFIX.get(state.EMBED_MODEL, "")
-    # Serialize with concurrent reindex encodes (watchdog timers) — see
+    # Serialize with a concurrent re-index (the file watcher) — see
     # state.embedder_lock.
     with state.embedder_lock:
         q_emb    = state.embedder.encode(query_prefix + query, normalize_embeddings=True)

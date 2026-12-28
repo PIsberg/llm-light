@@ -74,7 +74,7 @@ _COMMANDS = [
     ("/rename [name]", "name this conversation, to find it with /resume or --resume <name>"),
     ("/review [ref]", "review the uncommitted changes, or those against a ref"),
     ("/rewind",     "go back to before an earlier turn: its files and the conversation"),
-    ("/undo",       "revert the last commit Claude made"),
+    ("/undo",       "take back Claude's last edit"),
     ("/vim",        "switch the prompt between vi and emacs keys"),
     ("/why",        "explain the last query's routing and retrieval"),
     ("/exit",       "quit (also exit, quit)"),
@@ -897,17 +897,20 @@ def start_chat(auto_apply=False, resume=False, pick=False, load_compressor=None)
                 continue
             if query == "/undo":
                 from llm_light import git_manager
-                if not git_manager.is_git_repo():
+                pending = git_manager.uncommitted_edit()
+                if pending:
+                    question = f"Undo the edit to {', '.join(pending['names'])[:60]}?"
+                elif not git_manager.is_git_repo():
                     print(f"{_T_ERR} Not in a git repository. Cannot undo.\n")
                     continue
-                
-                last_commit = git_manager.get_last_commit_message()
-                if not last_commit:
-                    print(f"{_T_ERR} No commits to undo.\n")
-                    continue
-                
-                msg_preview = last_commit.strip().split('\n')[0][:60]
-                confirm = choose(f"Undo \"{msg_preview}\"?",
+                else:
+                    last_commit = git_manager.get_last_commit_message()
+                    if not last_commit:
+                        print(f"{_T_ERR} No commits to undo.\n")
+                        continue
+                    msg_preview = last_commit.strip().split('\n')[0][:60]
+                    question = f"Undo \"{msg_preview}\"?"
+                confirm = choose(question,
                                  [("yes", "Yes, revert it"), ("no", "No")]) == "yes"
                 if confirm:
                     git_manager.undo_last_commit()  # prints what it undid, or why not
@@ -982,7 +985,7 @@ def _until_passed(command: str) -> bool | None:
         print(f"  {_T_ERR}  The --until command {reason}, so the loop stopped: {command}")
         return None
     with state.lock:
-        state.pending_context.append(f"The check `{command}` is still failing:\n```\n{transcript}\n```")
+        state.pending_context.append(f"The check `{command}` is still failing:\n{commands.fenced(transcript)}")
     return False
 
 
