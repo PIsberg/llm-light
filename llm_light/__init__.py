@@ -1,8 +1,13 @@
 """Compatibility exports for the refactored LLM Light package."""
 
+import os
 import sys
 import types
 from pathlib import Path
+
+# Before anything can start a process: a bare command name resolves through PATH only.
+if os.name == "nt":
+    os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
 
 from . import config, editor, executor, indexer, linter, llm, main, parsing, retrieval, skeleton, state, ui
 
