@@ -14,6 +14,13 @@ import llm_light.state as state
 from llm_light.ui import _T_EDIT, _T_ERR, _T_SYS, _ANSI_GREEN, _ANSI_RED, _ANSI_RESET, _ANSI_DIM, _ANSI_BOLD
 
 
+# core.fsmonitor names a program git runs to learn what changed: not one a repository chose.
+_GIT = ["git", "-c", "core.fsmonitor=false"]
+# A diff to show or send, for the same reason without the programs diff.external and
+# diff.<driver>.textconv name.
+DIFF = ("diff", "--no-ext-diff", "--no-textconv")
+
+
 def _run_git(*args: str, strip: bool = True, stdin: Optional[str] = None) -> Tuple[str, int]:
     """
     Run a git command and return (stdout, returncode).
@@ -28,7 +35,7 @@ def _run_git(*args: str, strip: bool = True, stdin: Optional[str] = None) -> Tup
     """
     try:
         result = subprocess.run(
-            ["git"] + list(args),
+            _GIT + list(args),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -239,7 +246,7 @@ def auto_commit(
 def _git_error(*args: str) -> Tuple[int, str]:
     """Run git; (return code, what it said on failure: stderr, else stdout)."""
     try:
-        result = subprocess.run(["git"] + list(args), capture_output=True, text=True,
+        result = subprocess.run(_GIT + list(args), capture_output=True, text=True,
                                 encoding="utf-8", errors="replace")
     except FileNotFoundError:
         return 127, "git not found"

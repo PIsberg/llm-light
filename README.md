@@ -383,6 +383,17 @@ Once both are ready, each chunk's similarity to the question is z-scored per mod
 
 ### 🛡️ Security & SBOM
 
+#### Opening a repository you did not write
+
+A repository you clone does not choose which programs llm_light starts:
+
+*   **Programs come from `PATH`.** Windows looks in the current directory first, so a `git.exe` in the project would have run. llm_light and everything it starts now skip that directory. With `cmd.exe` (no Git Bash installed), type `.\build.bat`, not `build.bat`, after `!`, `/run` and in `--allow-command`; Git Bash and PowerShell always wanted that.
+*   **Edits stay out of `.git`.** An edit block that names a path in it is refused, because git runs the hooks and some of the settings kept there.
+*   **git runs no helper the repository names** when llm_light lists, compares or commits files: `core.fsmonitor`, `diff.external` and `textconv` are off for its own calls. A commit still runs the repository's hooks, as yours do. A clone brings none, but an archive or a shared folder with a `.git` in it can, so open one only if you trust it.
+*   **Embedding models run no code of their own**, and settings, hooks, MCP servers and allowed commands are read from your home directory only.
+
+#### Supply chain
+
 To ensure supply chain transparency and prevent dependency confusion, `llm_light` uses:
 
 *   **Version floors:** `requirements.txt` and `pyproject.toml` set each dependency's minimum to the newest release that installs on Python 3.12. The installers read `requirements.txt`, so there is one list to keep current. The `Installers` workflow runs all three on clean Linux, macOS and Windows runners whenever an installer or `requirements.txt` changes, and weekly.

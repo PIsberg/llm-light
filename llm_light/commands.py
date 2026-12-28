@@ -69,7 +69,7 @@ def _history_text(content) -> str:
 def _clipboard_command() -> list | None:
     """The command that reads stdin into the system clipboard, or None."""
     if sys.platform == "win32":
-        return ["clip"]
+        return [os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", "clip.exe")]
     if sys.platform == "darwin":
         return ["pbcopy"] if shutil.which("pbcopy") else None
     for name, argv in (("wl-copy", ["wl-copy"]),
@@ -88,7 +88,7 @@ def copy_text(text: str) -> str:
     if argv:
         # clip.exe reads UTF-16 as Unicode (UTF-8 mangles non-ASCII text), and
         # keeps a BOM as a U+FEFF at the front of the paste: little-endian, no BOM.
-        data = text.encode("utf-16-le") if argv[0] == "clip" else text.encode("utf-8")
+        data = text.encode("utf-16-le") if sys.platform == "win32" else text.encode("utf-8")
         try:
             proc = subprocess.run(argv, input=data, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL, timeout=10)
@@ -649,11 +649,11 @@ def review_prompt(arg: str) -> tuple:
     if not git_manager.is_git_repo():
         return None, "", "Not in a git repository, so there is no diff to review."
     base = ref or "HEAD"
-    diff, code = git_manager._run_git("diff", base, "--")
+    diff, code = git_manager._run_git(*git_manager.DIFF, base, "--")
     if code != 0:
         if ref:
             return None, "", f"Could not diff against {ref}: is it a ref in this repository?"
-        diff, _ = git_manager._run_git("diff", "--")  # no commit yet
+        diff, _ = git_manager._run_git(*git_manager.DIFF, "--")  # no commit yet
     untracked, _ = git_manager._run_git("ls-files", "--others", "--exclude-standard")
     new = [n for n in untracked.splitlines() if n.strip()]
     if not diff.strip() and not new:
@@ -843,7 +843,7 @@ def diff_command() -> str:
         return "No uncommitted changes."
     from llm_light import ui
     for name in files:
-        out, _ = git_manager._run_git("diff", *base, "--relative", "--", name)
+        out, _ = git_manager._run_git(*git_manager.DIFF, *base, "--relative", "--", name)
         ui.show_unified_diff(name, out)
     summary = f"{len(files)} changed file{'' if len(files) == 1 else 's'}"
     if new:

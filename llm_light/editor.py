@@ -1,4 +1,7 @@
 import sys
+import os
+import re
+import unicodedata
 import difflib
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -34,6 +37,18 @@ def parse_edit_blocks(text):
     return [e for block in scan(text) for e in block.edits]
 
 
+def _is_git_dir(part):
+    """Whether a path component is git's own directory, by any name a file system takes for
+    it: another case, a character that does not show, and on Windows a trailing dot or
+    space, a stream suffix or the short name."""
+    name = "".join(c for c in part if unicodedata.category(c) != "Cf")
+    if os.name == "nt":
+        name = name.split(":")[0].rstrip(" .")
+        if re.fullmatch(r"git~\d+", name, re.IGNORECASE):
+            return True
+    return name.lower() == ".git"
+
+
 def _safe_target(path_str):
     """Resolve an edit target and confirm it stays inside the project root.
 
@@ -50,6 +65,9 @@ def _safe_target(path_str):
         raise ValueError(
             f"Refusing to touch '{path_str}': path resolves outside the project root"
         )
+    # Inside the project, but git runs programs its files name (hooks, config).
+    if any(_is_git_dir(part) for part in (*re.split(r"[\\/]", str(path_str)), *candidate.relative_to(root).parts)):
+        raise ValueError(f"Refusing to touch '{path_str}': it belongs to git")
     return candidate
 
 

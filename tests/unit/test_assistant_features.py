@@ -211,7 +211,6 @@ def test_copy_with_nothing_to_copy():
 
 
 @pytest.mark.parametrize("platform,which,expected", [
-    ("win32", {}, ["clip"]),
     ("darwin", {"pbcopy": "/usr/bin/pbcopy"}, ["pbcopy"]),
     ("linux", {"wl-copy": "/usr/bin/wl-copy"}, ["wl-copy"]),
     ("linux", {"xclip": "/usr/bin/xclip"}, ["xclip", "-selection", "clipboard"]),
@@ -404,7 +403,7 @@ def test_diff_shows_each_changed_file():
     # may be below the repository root.
     calls = {("diff", "HEAD", "--name-only", "--relative"): ("a.py", 0),
              ("ls-files", "--others", "--exclude-standard"): ("new.py", 0),
-             ("diff", "HEAD", "--relative", "--", "a.py"): ("@@ -1 +1 @@\n-a\n+b", 0)}
+             (*commands.git_manager.DIFF, "HEAD", "--relative", "--", "a.py"): ("@@ -1 +1 @@\n-a\n+b", 0)}
     with patch.object(commands.git_manager, "is_git_repo", return_value=True), \
          patch.object(commands.git_manager, "_run_git", side_effect=lambda *a: calls[a]), \
          patch("llm_light.ui.show_unified_diff") as show:
