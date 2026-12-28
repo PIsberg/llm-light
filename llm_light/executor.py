@@ -65,6 +65,8 @@ _MODEL_SIZES = {
 
 def _get_model_cache_dir() -> Path:
     """Get the huggingface cache directory."""
+    if os.environ.get("HF_HUB_CACHE"):
+        return Path(os.environ["HF_HUB_CACHE"])
     cache_home = os.environ.get("HF_HOME")
     if cache_home:
         return Path(cache_home) / "hub"
@@ -72,12 +74,11 @@ def _get_model_cache_dir() -> Path:
 
 
 def _check_model_cached(model_name: str) -> bool:
-    """Check if model is already cached locally."""
-    cache_dir = _get_model_cache_dir()
-    # Model names are sanitized by huggingface (slashes become hyphens)
-    sanitized_name = model_name.replace("/", "--")
-    model_path = cache_dir / f"models--{sanitized_name}"
-    return model_path.exists()
+    """Whether a snapshot of the model is on disk. The hub files a name without an owner
+    under sentence-transformers, whose models have such names."""
+    names = [model_name] if "/" in model_name else [model_name, f"sentence-transformers/{model_name}"]
+    return any((_get_model_cache_dir() / f"models--{name.replace('/', '--')}" / "snapshots").is_dir()
+               for name in names)
 
 
 def _detect_device() -> tuple[str, str]:
@@ -140,10 +141,20 @@ def _load_embedding_model(model_name: str, quiet: bool = False):
         # Fallback: real model not loaded yet (e.g. mock/test), use CPU.
         state.device = "cpu"
 
-    is_cached = _check_model_cached(model_name)
     model_size_mb = _MODEL_SIZES.get(model_name, 100)
 
-    if quiet or is_cached:
+    if _check_model_cached(model_name):
+        # From the disk alone. The library otherwise asks huggingface.co about each file
+        # first: 0.2 to 0.5 s a start, and where the site does not answer 21 s for the
+        # static model and a failed load for the dense one. It also keeps the weights the
+        # cached vectors were made with.
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                return _cls(model_name, trust_remote_code=True, device=state.device, local_files_only=True)
+        except Exception:  # noqa: BLE001  a download that stopped half way: fetch the rest
+            pass
+
+    if quiet:
         with contextlib.redirect_stderr(io.StringIO()):
             return _cls(model_name, trust_remote_code=True, device=state.device)
 

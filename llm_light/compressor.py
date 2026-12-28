@@ -89,14 +89,26 @@ def get_compressor():
             _load_error = e
             _load_done.set()
             return None
-        try:
-            _compressor = PromptCompressor(
+
+        def load(**options):
+            return PromptCompressor(
                 model_name=config.LLMLINGUA_MODEL,
                 # llmlingua defaults to CUDA, which a CPU-only torch build
                 # cannot load: the model then never loads and nothing compresses.
                 device_map=_device(),
                 use_llmlingua2=True,
+                **options,
             )
+
+        from llm_light.executor import _check_model_cached
+        try:
+            if _check_model_cached(config.LLMLINGUA_MODEL):
+                try:  # from the disk alone, as executor._load_embedding_model does
+                    _compressor = load(model_config={"local_files_only": True})
+                except Exception:  # noqa: BLE001  half a download: fetch the rest
+                    pass
+            if _compressor is None:
+                _compressor = load()
         except Exception as e:
             _load_error = e
             _compressor = None

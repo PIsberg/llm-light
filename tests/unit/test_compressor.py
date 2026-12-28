@@ -195,6 +195,43 @@ class TestLoaderDevice(unittest.TestCase):
         self.assertEqual(kwargs["device_map"], "cuda")
 
 
+class TestLoaderReadsTheDiskFirst(unittest.TestCase):
+    """A model on disk was still looked up on huggingface.co at each start, so where that
+    site does not answer it was still loading after 200 s, and nothing was compressed."""
+
+    def setUp(self):
+        _reset_singleton()
+
+    def tearDown(self):
+        _reset_singleton()
+
+    def _load(self, cached, factory):
+        fake_llmlingua = MagicMock()
+        fake_llmlingua.PromptCompressor.side_effect = factory
+        with patch.dict(sys.modules, {"llmlingua": fake_llmlingua}), \
+             patch("llm_light.compressor._device", return_value="cpu"), \
+             patch("llm_light.executor._check_model_cached", return_value=cached):
+            loaded = compressor.get_compressor()
+        return loaded, [dict(c.kwargs.get("model_config") or {})
+                        for c in fake_llmlingua.PromptCompressor.call_args_list]
+
+    def test_a_cached_model_is_read_from_the_disk_alone(self):
+        loaded, configs = self._load(True, lambda **kw: "model")
+        self.assertEqual((loaded, configs), ("model", [{"local_files_only": True}]))
+
+    def test_a_model_not_on_disk_is_downloaded(self):
+        loaded, configs = self._load(False, lambda **kw: "model")
+        self.assertEqual((loaded, configs), ("model", [{}]))
+
+    def test_a_half_downloaded_model_is_fetched_again(self):
+        def factory(**kw):
+            if kw.get("model_config"):
+                raise OSError("no file named model.safetensors")
+            return "model"
+        loaded, configs = self._load(True, factory)
+        self.assertEqual((loaded, configs), ("model", [{"local_files_only": True}, {}]))
+
+
 class TestMinTokensSetting(unittest.TestCase):
     """The skip threshold is configurable, like the other LLMLingua settings."""
 

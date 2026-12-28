@@ -11,6 +11,8 @@ The indexing system builds and maintains an incremental cache of code embeddings
 
 Every chunk gets two vectors (#61). `indexer._index_files_hybrid()` first embeds stale chunks with the static model `static-retrieval-mrl-en-v1` (no transformer; about 2 s for this repo), saves the cache and returns, so retrieval works from the first question. A background thread (`_complete_dense_index()`) then adds `all-mpnet-base-v2` vectors a batch at a time (about 380 s cold on a CPU) and sets `state.dense_ready`. One-shot runs pass `dense="skip"` and use only dense vectors already cached. Until the dense pass finishes, retrieval uses the static scores alone; after it, each model's scores are z-scored and averaged (see [rag-pipeline.md](rag-pipeline.md)). `LLM_LIGHT_HYBRID=0` switches to the single auto-tuned model below.
 
+A model that is on the disk is loaded with `local_files_only`, by `executor._load_embedding_model()` and, for the compression model, `compressor.get_compressor()`. Without it the libraries ask huggingface.co about the files at every load: 1 to 4 requests per embedding model and 6 for the compression model. Where the site did not answer (a firewall that drops the packets), the cached static model took 21 s, the dense model failed after about 3 minutes and the compression model was not loaded after 200 s; from the disk they take 0.2, 2 and 5 s. It also keeps the weights the cached vectors were made with. A load that fails that way (half a download) goes to the network. `HF_HOME` and `HF_HUB_CACHE` move the model cache.
+
 ### Auto-Tuned Models (`LLM_LIGHT_HYBRID=0`)
 
 | Repo Size | Model | Size | Use Case |
